@@ -1,13 +1,8 @@
 import React, { useState } from "react";
 import {
-  TrendingUp,
   Play,
   Download,
   Sliders,
-  ShieldCheck,
-  BarChart2,
-  AlertCircle,
-  CheckCircle,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -17,7 +12,6 @@ import {
   YAxis,
   Tooltip,
   CartesianGrid,
-  Legend,
   AreaChart,
   Area,
 } from "recharts";

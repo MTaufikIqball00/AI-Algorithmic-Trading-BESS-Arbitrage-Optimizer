@@ -2,11 +2,10 @@ import React from "react";
 import {
   Activity,
   BatteryCharging,
+  Cloud,
   Cpu,
   Database,
-  Flame,
   ShieldAlert,
-  Radio,
 } from "lucide-react";
 import { SystemHealth } from "../types";
 
@@ -25,6 +24,9 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const killSwitchActive = health?.risk_controls.emergency_kill_switch ?? false;
   const isMlConnected = health?.ml_service.status === "CONNECTED";
+  const isCloudFallback =
+    health?.connection_mode === "CLOUD_SIMULATION" ||
+    health?.ml_service.url === "vercel-cloud-fallback";
 
   const tabs = [
     { id: "overview", label: "Overview" },
@@ -62,25 +64,49 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* System Status Indicators */}
-        <div className="flex items-center space-x-4">
-          <div className="hidden md:flex items-center space-x-3 text-xs">
-            <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded bg-slate-800/80 border border-slate-700/60">
-              <Cpu className="w-3.5 h-3.5 text-cyan-400" />
-              <span className="text-slate-300">Rust Core:</span>
-              <span className="text-emerald-400 font-medium">8230 Active</span>
-            </div>
-
-            <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded bg-slate-800/80 border border-slate-700/60">
-              <Activity className="w-3.5 h-3.5 text-indigo-400" />
-              <span className="text-slate-300">ML Engine:</span>
+        <div className="flex items-center space-x-3">
+          <div className="hidden md:flex items-center space-x-2.5 text-xs">
+            <div
+              className={`flex items-center space-x-1.5 px-2.5 py-1 rounded border ${
+                isCloudFallback
+                  ? "bg-amber-950/40 border-amber-700/60"
+                  : "bg-emerald-950/40 border-emerald-700/60"
+              }`}
+              title={
+                isCloudFallback
+                  ? "Offline browser/Vercel deterministic simulation fallback active"
+                  : "Connected to Rust Control Plane (8230) & Python ML Service (8231)"
+              }
+            >
+              {isCloudFallback ? (
+                <Cloud className="w-3.5 h-3.5 text-amber-400" />
+              ) : (
+                <Cpu className="w-3.5 h-3.5 text-emerald-400" />
+              )}
               <span
-                className={`font-medium ${
-                  isMlConnected ? "text-emerald-400" : "text-amber-400"
+                className={`font-semibold tracking-wide ${
+                  isCloudFallback ? "text-amber-300" : "text-emerald-300"
                 }`}
               >
-                {health?.ml_service.status ?? "Probing"}
+                {isCloudFallback
+                  ? "CLOUD SIMULATION (VERCEL)"
+                  : "LIVE BACKEND (8230/8231)"}
               </span>
             </div>
+
+            {!isCloudFallback && (
+              <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded bg-slate-800/80 border border-slate-700/60">
+                <Activity className="w-3.5 h-3.5 text-indigo-400" />
+                <span className="text-slate-300">ML Engine:</span>
+                <span
+                  className={`font-medium ${
+                    isMlConnected ? "text-emerald-400" : "text-amber-400"
+                  }`}
+                >
+                  {health?.ml_service.status ?? "Probing"}
+                </span>
+              </div>
+            )}
 
             <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded bg-slate-800/80 border border-slate-700/60">
               <Database className="w-3.5 h-3.5 text-amber-400" />

@@ -1,12 +1,14 @@
 export interface SystemHealth {
   status: string;
   service: string;
+  connection_mode?: "LIVE_BACKEND" | "CLOUD_SIMULATION";
   version: string;
   timestamp: string;
   database: string;
   ml_service: {
     status: "CONNECTED" | "DEGRADED" | "DISCONNECTED";
     url: string;
+    ppo_weights_loaded?: string | null;
   };
   market_dataset: {
     loaded_records: number;
@@ -237,6 +239,92 @@ export interface SolarCoupledDispatchDecision {
   notes: string;
 }
 
+export interface SolarAssetInfo {
+  asset_id: string;
+  label: string;
+  source_type: string;
+  dataset_path: string;
+  intervals: number;
+  peak_ac_kw: number;
+}
+
+export interface SolarImportResponse {
+  status: string;
+  asset_id: string;
+  imported_records: number;
+  quality_score: number;
+  dataset_path: string;
+  message?: string;
+}
+
+export interface RlTrainingPoint {
+  episode: number;
+  loss: number;
+  ep_return: number;
+  net_profit: number;
+  throughput_mwh: number;
+  cycles: number;
+  solar_captured_mwh?: number;
+  solar_curtailed_mwh?: number;
+}
+
+export interface RlTrainResponse {
+  status: string;
+  mode?: string;
+  state_dim?: number;
+  episodes_completed: number;
+  best_net_profit: number;
+  weights_saved?: string | null;
+  history: RlTrainingPoint[];
+}
+
+export interface RlBaselineRow {
+  strategy: string;
+  gross_revenue: number;
+  charging_cost: number;
+  degradation_cost: number;
+  transaction_fees: number;
+  net_profit: number;
+  throughput_mwh: number;
+  equivalent_full_cycles: number;
+  solar_captured_mwh?: number;
+  solar_curtailed_mwh?: number;
+}
+
+export interface RlEvaluateResponse {
+  evaluation_period_days: number;
+  evaluation_hours: number;
+  hybrid_solar_mode?: boolean;
+  ppo_weights_loaded?: string | null;
+  baselines: RlBaselineRow[];
+}
+
+export interface RlActResponse {
+  action_type: "CHARGE" | "DISCHARGE" | "IDLE";
+  recommended_power_mw: number;
+  action_ratio: number;
+  current_soc: number;
+  current_price: number;
+  hybrid_solar_mode?: boolean;
+  weights_loaded?: string | null;
+}
+
+export interface CopilotExplainRequest {
+  domain: "solar_om" | "ppo_dispatch";
+  question: string;
+  context?: Record<string, any>;
+}
+
+export interface CopilotExplainResponse {
+  status: string;
+  provider: string;
+  model: string;
+  read_only_enforced: boolean;
+  safety_notice: string;
+  answer: string;
+  key_points: string[];
+}
+
 export interface SolarPvSummaryResponse {
   status: string;
   asset_id: string;
@@ -247,6 +335,7 @@ export interface SolarPvSummaryResponse {
   archive_summary: Record<string, any>;
   xgboost_metadata: Record<string, any>;
   lightgbm_metadata: Record<string, any>;
+  pytorch_lstm_metadata?: Record<string, any>;
   forecast: {
     site_id: string;
     generated_at: string;

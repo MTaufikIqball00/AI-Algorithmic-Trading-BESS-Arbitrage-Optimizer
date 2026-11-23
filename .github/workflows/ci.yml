@@ -1,0 +1,55 @@
+name: CI Verification Pipeline
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  python-ml-and-solar-tests:
+    name: Python ML & Solar PV (pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: "pip"
+      - name: Install CPU PyTorch and Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install "torch>=2.0.1,<2.6.0" --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+      - name: Run full pytest suite
+        run: python -m pytest -v
+
+  rust-control-plane:
+    name: Rust Control Plane (clippy & cargo test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Run strict Clippy check
+        run: cargo clippy --manifest-path backend/Cargo.toml --all-targets -- -D warnings
+      - name: Run Rust test suite
+        run: cargo test --manifest-path backend/Cargo.toml
+
+  frontend-terminal:
+    name: Frontend Terminal (oxlint & vite build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+      - name: Run oxlint static analysis
+        run: node ./frontend/node_modules/oxlint/bin/oxlint ./frontend/src
+      - name: Run TypeScript & Vite production build
+        run: npm --prefix frontend run build

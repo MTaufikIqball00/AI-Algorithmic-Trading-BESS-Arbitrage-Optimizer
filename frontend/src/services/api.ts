@@ -13,6 +13,13 @@ import {
   AuditEvent,
   SolarPvSummaryResponse,
   SolarCoupledDispatchDecision,
+  SolarAssetInfo,
+  SolarImportResponse,
+  RlTrainResponse,
+  RlEvaluateResponse,
+  RlActResponse,
+  CopilotExplainRequest,
+  CopilotExplainResponse,
 } from "../types";
 import { fallbackService } from "./fallbackData";
 
@@ -135,36 +142,55 @@ export const api = {
     ),
 
   // Solar PV Intelligence & Hybrid BESS Integration
-  getSolarSummary: (modelType: "xgboost" | "lightgbm" = "xgboost") =>
-    fetchJson<SolarPvSummaryResponse>(
-      `${API_BASE}/solar/summary?model_type=${modelType}`,
+  getSolarAssets: () =>
+    fetchJson<{ status: string; count: number; assets: SolarAssetInfo[] }>(
+      `${API_BASE}/solar/assets`,
       undefined,
-      () => fallbackService.getSolarSummary(modelType)
+      () => fallbackService.getSolarAssets()
+    ),
+  importSolarCsv: (csvContent: string, assetId?: string) =>
+    fetchJson<SolarImportResponse>(
+      `${API_BASE}/solar/import`,
+      {
+        method: "POST",
+        body: JSON.stringify({ csv_content: csvContent, asset_id: assetId }),
+      },
+      () => fallbackService.importSolarCsv(csvContent, assetId)
+    ),
+  getSolarSummary: (
+    modelType: "xgboost" | "lightgbm" | "pytorch_lstm" = "xgboost",
+    assetId?: string
+  ) =>
+    fetchJson<SolarPvSummaryResponse>(
+      `${API_BASE}/solar/summary?model_type=${modelType}${
+        assetId ? `&asset_id=${encodeURIComponent(assetId)}` : ""
+      }`,
+      undefined,
+      () => fallbackService.getSolarSummary(modelType, assetId)
     ),
   getSolarForecast: (
     horizon = 24,
-    modelType: "xgboost" | "lightgbm" = "xgboost"
+    modelType: "xgboost" | "lightgbm" | "pytorch_lstm" = "xgboost",
+    assetId?: string
   ) =>
     fetchJson<SolarPvSummaryResponse["forecast"]>(
-      `${API_BASE}/solar/forecast?horizon=${horizon}&model_type=${modelType}`,
+      `${API_BASE}/solar/forecast?horizon=${horizon}&model_type=${modelType}${
+        assetId ? `&asset_id=${encodeURIComponent(assetId)}` : ""
+      }`,
       undefined,
-      () => fallbackService.getSolarSummary(modelType).forecast
+      () => fallbackService.getSolarSummary(modelType, assetId).forecast
     ),
-  trainSolarModel: (modelType: "xgboost" | "lightgbm" = "xgboost") =>
+  trainSolarModel: (
+    modelType: "xgboost" | "lightgbm" | "pytorch_lstm" = "xgboost",
+    assetId?: string
+  ) =>
     fetchJson<{ status: string; model_type: string; metrics?: any }>(
       `${API_BASE}/solar/train`,
       {
         method: "POST",
-        body: JSON.stringify({ model_type: modelType }),
+        body: JSON.stringify({ model_type: modelType, asset_id: assetId }),
       },
-      () => ({
-        status: "success",
-        model_type: modelType,
-        metrics:
-          modelType === "lightgbm"
-            ? { mae: 1003.26, nmae_pct: 3.11, r2_score: 0.9271 }
-            : { mae: 1005.99, nmae_pct: 3.12, r2_score: 0.9312 },
-      })
+      () => fallbackService.trainSolarFallback(modelType)
     ),
   simulateSolarCoupledDispatch: (payload: {
     solar_power_mw: number;
@@ -183,6 +209,54 @@ export const api = {
         body: JSON.stringify(payload),
       },
       () => fallbackService.simulateSolarCoupledDispatch(payload)
+    ),
+
+  // PyTorch PPO Reinforcement Learning
+  trainPpo: (payload: {
+    episodes?: number;
+    steps_per_episode?: number;
+    hybrid_solar_mode?: boolean;
+    poi_limit_mw?: number;
+    site_load_mw?: number;
+  }) =>
+    fetchJson<RlTrainResponse>(
+      `${API_BASE}/rl/train`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      () => fallbackService.trainPpo(payload)
+    ),
+  evaluatePpo: (payload: {
+    eval_days?: number;
+    hybrid_solar_mode?: boolean;
+    poi_limit_mw?: number;
+    site_load_mw?: number;
+  }) =>
+    fetchJson<RlEvaluateResponse>(
+      `${API_BASE}/rl/evaluate`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      () => fallbackService.evaluatePpo(payload)
+    ),
+  actPpo: (payload: {
+    soc?: number;
+    current_price: number;
+    ahead_prices?: number[];
+    hybrid_solar_mode?: boolean;
+    solar_mw?: number;
+    poi_limit_mw?: number;
+    site_load_mw?: number;
+  }) =>
+    fetchJson<RlActResponse>(
+      `${API_BASE}/rl/act`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      () => fallbackService.actPpo(payload)
     ),
 
   // Strategy & Backtesting
@@ -258,6 +332,17 @@ export const api = {
       `${API_BASE}/audit/logs`,
       undefined,
       () => fallbackService.getAuditLogs()
+    ),
+
+  // Read-Only AI O&M & Dispatch Co-Pilot
+  explainWithCopilot: (payload: CopilotExplainRequest) =>
+    fetchJson<CopilotExplainResponse>(
+      `${API_BASE}/copilot/explain`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      () => fallbackService.explainWithCopilot(payload)
     ),
 };
 

@@ -1,0 +1,72 @@
+services:
+  ml_service:
+    build:
+      context: .
+      dockerfile: ml_service/Dockerfile
+    container_name: bess-ml-service
+    ports:
+      - "8231:8231"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - LLM_API_BASE_URL=${LLM_API_BASE_URL:-}
+      - LLM_MODEL=${LLM_MODEL:-qwen2.5:7b}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_TIMEOUT_SEC=${LLM_TIMEOUT_SEC:-15}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8231/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: bess-rust-backend
+    depends_on:
+      ml_service:
+        condition: service_healthy
+    ports:
+      - "8230:8230"
+    volumes:
+      - ./data:/app/data
+      - bess_sqlite_data:/app/db
+    environment:
+      - RUST_HOST=0.0.0.0
+      - RUST_PORT=8230
+      - ML_SERVICE_URL=http://ml_service:8231
+      - DATABASE_URL=sqlite:///app/db/bess_optimizer.db?mode=rwc
+      - DATASET_PATH=data/datasets/caiso_hourly_benchmark_2024.csv
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8230/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: bess-frontend
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "3230:3230"
+
+  # Optional local LLM service for Read-Only AI Co-Pilot (start via: docker compose --profile llm up)
+  ollama:
+    image: ollama/ollama:latest
+    container_name: bess-ollama-copilot
+    profiles: ["llm"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+
+volumes:
+  bess_sqlite_data:
+  ollama_models:

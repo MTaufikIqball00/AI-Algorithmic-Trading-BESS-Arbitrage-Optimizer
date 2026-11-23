@@ -12,19 +12,26 @@ from typing import Dict, Any, Tuple, List
 from .feature_engineering import engineer_features, FEATURE_COLUMNS
 
 class PriceForecaster:
-    def __init__(self, model_dir: str = "data/models"):
-        # Resolve model_dir relative to current working directory or package location
-        candidates = [
-            model_dir,
-            os.path.join("..", model_dir),
-            os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", model_dir),
-            os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", model_dir),
-        ]
-        chosen = model_dir
-        for c in candidates:
-            if os.path.exists(c):
-                chosen = os.path.abspath(c)
-                break
+    def __init__(self, config_model_dir_or_path: str = "data/models", model_dir: str = "data/models"):
+        # Resolve model_dir canonically relative to repo root unless absolute
+        target_dir = model_dir if model_dir != "data/models" else config_model_dir_or_path
+        if os.path.isabs(target_dir):
+            chosen = target_dir
+        else:
+            repo_cand = os.path.abspath(
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", target_dir)
+            )
+            candidates = [
+                repo_cand,
+                target_dir,
+                os.path.join("..", target_dir),
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", target_dir),
+            ]
+            chosen = repo_cand
+            for c in candidates:
+                if os.path.exists(c):
+                    chosen = os.path.abspath(c)
+                    break
         self.model_dir = chosen
         os.makedirs(self.model_dir, exist_ok=True)
         self.model = None

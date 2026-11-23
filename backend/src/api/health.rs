@@ -23,6 +23,7 @@ pub async fn health_handler(State(state): State<AppState>) -> impl IntoResponse 
     Json(json!({
         "status": "healthy",
         "service": "bess-rust-control-plane",
+        "connection_mode": "LIVE_BACKEND",
         "version": env!("CARGO_PKG_VERSION"),
         "timestamp": Utc::now().to_rfc3339(),
         "database": "SQLITE_CONNECTED",

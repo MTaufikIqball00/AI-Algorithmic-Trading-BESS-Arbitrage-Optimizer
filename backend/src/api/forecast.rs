@@ -71,7 +71,7 @@ pub async fn train_forecast(State(state): State<AppState>) -> impl IntoResponse 
     let ml_url = format!("{}/forecast/train", state.ml_service_url);
     let dataset_path = crate::api::market::get_active_dataset_path();
     let res = state
-        .http_client
+        .ml_long_client
         .post(&ml_url)
         .json(&json!({
             "dataset_path": dataset_path

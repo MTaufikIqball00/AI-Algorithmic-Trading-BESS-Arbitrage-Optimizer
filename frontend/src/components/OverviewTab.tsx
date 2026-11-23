@@ -7,7 +7,6 @@ import {
   ShieldCheck,
   RefreshCw,
   Play,
-  AlertTriangle,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -17,7 +16,6 @@ import {
   YAxis,
   Tooltip,
   CartesianGrid,
-  Legend,
   ReferenceLine,
 } from "recharts";
 import {

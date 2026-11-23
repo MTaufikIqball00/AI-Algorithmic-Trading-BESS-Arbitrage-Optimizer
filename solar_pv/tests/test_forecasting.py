@@ -13,6 +13,7 @@ from solar_pv.forecasting.evaluation import ForecastEvaluator
 from solar_pv.forecasting.baseline import SolarBaselineForecaster
 from solar_pv.forecasting.xgboost_model import PVXGBoostForecaster
 from solar_pv.forecasting.lightgbm_model import PVLightGBMForecaster
+from solar_pv.forecasting.pytorch_model import PVPyTorchLSTMForecaster
 from solar_pv.config.defaults import PVSystemConfig
 
 
@@ -91,4 +92,32 @@ def test_lightgbm_forecaster_training(sample_pv_data, tmp_path):
     preds = forecaster.predict(sample_pv_data, horizon=12)
     assert len(preds) == 12
     assert all(p["predicted_power_kw"] >= 0.0 for p in preds)
+
+
+def test_pytorch_lstm_forecaster_training_and_reload(sample_pv_data, tmp_path):
+    model_dir = str(tmp_path / "models_lstm")
+    forecaster = PVPyTorchLSTMForecaster(model_dir=model_dir, seq_len=8)
+    metadata = forecaster.train(
+        sample_pv_data,
+        target_col="power",
+        epochs=15,
+        batch_size=32,
+        learning_rate=4e-3,
+    )
+    assert "metrics" in metadata
+    assert "baseline_comparisons" in metadata
+    assert metadata["metrics"]["mae"] > 0
+    assert metadata["metrics"]["r2_score"] > 0.5
+    assert os.path.exists(os.path.join(model_dir, "solar_lstm_model.pt"))
+    assert os.path.exists(os.path.join(model_dir, "solar_lstm_metadata.json"))
+
+    # Reload onto fresh instance and verify nighttime zero clamp & non-negativity
+    reloaded = PVPyTorchLSTMForecaster(model_dir=model_dir, seq_len=8)
+    preds = reloaded.predict(sample_pv_data, horizon=24)
+    assert len(preds) == 24
+    for p in preds:
+        assert p["predicted_power_kw"] >= 0.0
+        if p["solar_elevation_deg"] <= 0.0:
+            assert p["predicted_power_kw"] == 0.0
+        assert p["lower_bound_80"] <= p["upper_bound_80"]
 

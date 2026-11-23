@@ -61,7 +61,8 @@ def test_degradation_sufficient_multiyear_analysis():
     dates = pd.date_range("2022-01-01", periods=400, freq="D", tz="UTC")
     # True degradation rate = 0.5% per year
     t_years = np.arange(400) / 365.25
-    base_power = 900.0 * (1.0 - 0.005 * t_years) + np.random.normal(0, 5, size=400)
+    rng = np.random.default_rng(42)
+    base_power = 900.0 * (1.0 - 0.005 * t_years) + rng.normal(0, 5, size=400)
 
     df_multiyear = pd.DataFrame({
         "timestamp": [d.isoformat() for d in dates],

@@ -4,7 +4,9 @@ Designed to be mounted onto the existing Python ML service (Port 8231)
 without creating new servers, ports, or processes.
 """
 import os
+import re
 import json
+import tempfile
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -17,6 +19,7 @@ from ..data.ingestion.synthetic import SyntheticPVGenerator
 from ..data.ingestion.csv_importer import PVCSVImporter
 from ..forecasting.xgboost_model import PVXGBoostForecaster
 from ..forecasting.lightgbm_model import PVLightGBMForecaster
+from ..forecasting.pytorch_model import PVPyTorchLSTMForecaster
 from ..anomaly_detection.classification import PVAnomalyClassifier
 from ..soiling.analysis import SoilingAnalyzer
 from ..degradation.analysis import DegradationAnalyzer
@@ -48,15 +51,22 @@ csv_importer = PVCSVImporter()
 # Request Schemas
 class PVTrainRequest(BaseModel):
     dataset_path: Optional[str] = None
-    model_type: str = Field("xgboost", description="'xgboost' or 'lightgbm'")
+    asset_id: Optional[str] = None
+    model_type: str = Field("xgboost", description="'xgboost', 'lightgbm', or 'pytorch_lstm'")
     n_estimators: int = Field(300, ge=10, le=1000)
     learning_rate: float = Field(0.04, ge=0.001, le=0.5)
 
 
 class PVPredictRequest(BaseModel):
     dataset_path: Optional[str] = None
+    asset_id: Optional[str] = None
     horizon: int = Field(24, ge=1, le=672)
-    model_type: str = Field("xgboost", description="'xgboost' or 'lightgbm'")
+    model_type: str = Field("xgboost", description="'xgboost', 'lightgbm', or 'pytorch_lstm'")
+
+
+class PVImportRequest(BaseModel):
+    csv_content: str = Field(..., min_length=10)
+    asset_id: Optional[str] = None
 
 
 class PVSyntheticGenerateRequest(BaseModel):
@@ -87,12 +97,40 @@ def _resolve_repo_file(rel_or_abs: str) -> Optional[str]:
     return None
 
 
-def _resolve_pv_dataset(path: Optional[str] = None) -> str:
-    """Resolve PV dataset with fallbacks across CWD and repo root."""
+def _sanitize_asset_id(raw: Optional[str], fallback: str = "custom_pv_array") -> str:
+    if not raw:
+        return fallback
+    cleaned = re.sub(r"[^A-Za-z0-9_\-]", "_", raw.strip())
+    return cleaned or fallback
+
+
+def _resolve_pv_dataset(path: Optional[str] = None, asset_id: Optional[str] = None) -> str:
+    """Resolve PV dataset with asset routing and fallbacks across CWD and repo root."""
     if path:
         found = _resolve_repo_file(path)
         if found:
             return found
+
+    if asset_id:
+        aid = asset_id.strip()
+        if aid.lower() in ("gandikota_plant_1", "plant_1", "plant1"):
+            found = _resolve_repo_file("data/datasets/kaggle_solar/plant_1_aggregate.csv")
+            if found:
+                return found
+        elif aid.lower() in ("gandikota_plant_2", "plant_2", "plant2"):
+            found = _resolve_repo_file("data/datasets/kaggle_solar/plant_2_aggregate.csv")
+            if found:
+                return found
+        elif aid.lower() in ("pv_synthetic", "synthetic"):
+            found = _resolve_repo_file("data/datasets/pv_synthetic/pv_synthetic_benchmark.csv")
+            if found:
+                return found
+        else:
+            safe_id = _sanitize_asset_id(aid)
+            found = _resolve_repo_file(f"data/datasets/pv_imported/{safe_id}.csv")
+            if found:
+                return found
+            raise HTTPException(status_code=404, detail=f"Solar PV asset dataset '{asset_id}' not found.")
 
     candidates = [
         "data/datasets/kaggle_solar/plant_1_aggregate.csv",
@@ -116,6 +154,21 @@ def _resolve_pv_dataset(path: Optional[str] = None) -> str:
     return os.path.abspath(syn_path)
 
 
+def _infer_asset_id(path: str, df: pd.DataFrame, explicit_asset_id: Optional[str] = None) -> str:
+    if explicit_asset_id:
+        return explicit_asset_id
+    norm = path.replace("\\", "/")
+    if "plant_2_aggregate" in norm:
+        return "Gandikota_Plant_2"
+    if "plant_1_aggregate" in norm:
+        return "Gandikota_Plant_1"
+    if "pv_imported/" in norm:
+        return os.path.splitext(os.path.basename(norm))[0]
+    if "panel_id" in df.columns and len(df) > 0:
+        return str(df["panel_id"].iloc[0])
+    return "Gandikota_Plant_1"
+
+
 def _build_calibrated_config(df: pd.DataFrame, default_id: str = "Gandikota_Plant_1") -> PVSystemConfig:
     """Dynamically calibrate PVSystemConfig capacity to the scale of the dataset."""
     p_series = None
@@ -131,8 +184,10 @@ def _build_calibrated_config(df: pd.DataFrame, default_id: str = "Gandikota_Plan
     dc_Series = pd.to_numeric(df["dc_power"], errors="coerce") if "dc_power" in df.columns else None
     peak_dc_kw = float(dc_Series.max()) * 1.03 if dc_Series is not None and not dc_Series.dropna().empty else peak_ac_kw * 1.08
 
-    panel_id = str(df["panel_id"].iloc[0]) if "panel_id" in df.columns and len(df) > 0 else default_id
-    is_india = "gandikota" in panel_id.lower() or peak_ac_kw > 15000.0
+    panel_id = default_id if default_id.startswith("Gandikota_Plant") else (
+        str(df["panel_id"].iloc[0]) if "panel_id" in df.columns and len(df) > 0 else default_id
+    )
+    is_india = "gandikota" in panel_id.lower() or "plant_" in panel_id.lower() or peak_ac_kw > 15000.0
     return PVSystemConfig(
         system_id=panel_id,
         rated_dc_power_kw=round(peak_dc_kw, 2),
@@ -144,16 +199,120 @@ def _build_calibrated_config(df: pd.DataFrame, default_id: str = "Gandikota_Plan
     )
 
 
-def _resolve_model_dir(dataset_path: str) -> str:
-    if "kaggle_solar" in dataset_path.replace("\\", "/"):
+def _resolve_model_dir(dataset_path: str, asset_id: Optional[str] = None) -> str:
+    norm = dataset_path.replace("\\", "/")
+    if "plant_1_aggregate" in norm or (asset_id and asset_id.lower() == "gandikota_plant_1"):
         cand = _resolve_repo_file("data/models/kaggle_solar")
-        if cand:
-            return cand
-        return os.path.join(_REPO_ROOT, "data", "models", "kaggle_solar")
+        return cand if cand else os.path.join(_REPO_ROOT, "data", "models", "kaggle_solar")
+    if "plant_2_aggregate" in norm or (asset_id and asset_id.lower() == "gandikota_plant_2"):
+        out_dir = os.path.join(_REPO_ROOT, "data", "models", "solar_pv", "Gandikota_Plant_2")
+        os.makedirs(out_dir, exist_ok=True)
+        return out_dir
+    if asset_id:
+        safe_id = _sanitize_asset_id(asset_id)
+        out_dir = os.path.join(_REPO_ROOT, "data", "models", "solar_pv", safe_id)
+        os.makedirs(out_dir, exist_ok=True)
+        return out_dir
     cand = _resolve_repo_file("data/models/solar_pv")
     if cand:
         return cand
     return os.path.join(_REPO_ROOT, "data", "models", "solar_pv")
+
+
+@router.get("/assets")
+def list_pv_assets():
+    """List built-in Gandikota plants and any custom imported Solar PV CSV assets."""
+    assets: List[Dict[str, Any]] = []
+    builtins = [
+        ("Gandikota_Plant_1", "Gandikota Solar Plant 1 (15-min SCADA, 29.15 MW AC)", "REAL_HISTORICAL", "data/datasets/kaggle_solar/plant_1_aggregate.csv"),
+        ("Gandikota_Plant_2", "Gandikota Solar Plant 2 (15-min SCADA, 25.98 MW AC)", "REAL_HISTORICAL", "data/datasets/kaggle_solar/plant_2_aggregate.csv"),
+    ]
+    for aid, label, stype, rel in builtins:
+        fpath = _resolve_repo_file(rel)
+        if fpath and os.path.exists(fpath):
+            try:
+                df_tmp = pd.read_csv(fpath, usecols=lambda c: c in ("timestamp", "power"))
+                peak_kw = round(float(pd.to_numeric(df_tmp["power"], errors="coerce").max()), 2) if "power" in df_tmp else 0.0
+                intervals = len(df_tmp)
+            except Exception:
+                peak_kw, intervals = 0.0, 0
+            assets.append({
+                "asset_id": aid,
+                "label": label,
+                "source_type": stype,
+                "dataset_path": rel,
+                "intervals": intervals,
+                "peak_ac_kw": peak_kw,
+            })
+
+    imp_dir = os.path.join(_REPO_ROOT, "data", "datasets", "pv_imported")
+    if os.path.isdir(imp_dir):
+        for fname in sorted(os.listdir(imp_dir)):
+            if fname.lower().endswith(".csv") and not fname.startswith("_"):
+                aid = os.path.splitext(fname)[0]
+                fpath = os.path.join(imp_dir, fname)
+                try:
+                    df_tmp = pd.read_csv(fpath)
+                    peak_kw = round(float(pd.to_numeric(df_tmp["power"], errors="coerce").max()), 2) if "power" in df_tmp else 0.0
+                    intervals = len(df_tmp)
+                except Exception:
+                    peak_kw, intervals = 0.0, 0
+                assets.append({
+                    "asset_id": aid,
+                    "label": f"Custom Import: {aid}",
+                    "source_type": "CUSTOM_IMPORT",
+                    "dataset_path": f"data/datasets/pv_imported/{fname}",
+                    "intervals": intervals,
+                    "peak_ac_kw": peak_kw,
+                })
+
+    return {"status": "success", "count": len(assets), "assets": assets}
+
+
+@router.post("/import")
+def import_pv_csv(req: PVImportRequest):
+    """Ingest, validate, and clean custom Solar PV CSV telemetry into data/datasets/pv_imported/."""
+    safe_id = _sanitize_asset_id(req.asset_id, fallback=f"custom_pv_{datetime.utcnow().strftime('%H%M%S')}")
+    imported_dir = os.path.join(_REPO_ROOT, "data", "datasets", "pv_imported")
+    os.makedirs(imported_dir, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8") as tmp:
+            tmp.write(req.csv_content)
+            tmp_path = tmp.name
+
+        importer = PVCSVImporter(target_dir=imported_dir)
+        df_cleaned, report, _prov = importer.import_csv(tmp_path, asset_id=safe_id)
+        out_path = os.path.join(imported_dir, f"{safe_id}.csv")
+        df_cleaned.to_csv(out_path, index=False)
+
+        # Auto-train XGBoost model if sufficient intervals exist
+        if len(df_cleaned) >= 220:
+            try:
+                cfg = _build_calibrated_config(df_cleaned, default_id=safe_id)
+                m_dir = _resolve_model_dir(out_path, asset_id=safe_id)
+                PVXGBoostForecaster(cfg, model_dir=m_dir).train(df_cleaned, target_col="power")
+            except Exception:
+                pass
+
+        return {
+            "status": "success",
+            "asset_id": safe_id,
+            "imported_records": len(df_cleaned),
+            "quality_score": report.quality_score,
+            "dataset_path": f"data/datasets/pv_imported/{safe_id}.csv",
+            "message": f"Imported and validated {len(df_cleaned)} PV intervals for asset '{safe_id}'.",
+        }
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
 
 
 @router.get("/health")
@@ -163,7 +322,7 @@ def solar_pv_health():
         "module": "solar_pv",
         "version": "1.0.0",
         "physics_engine": "IEC 61724 / King Sandia Model",
-        "models_available": ["xgboost", "lightgbm", "baseline_persistence"]
+        "models_available": ["xgboost", "lightgbm", "pytorch_lstm", "baseline_persistence"]
     }
 
 
@@ -193,23 +352,29 @@ def generate_synthetic(req: PVSyntheticGenerateRequest):
 
 @router.post("/forecast/train")
 def train_pv_forecast(req: PVTrainRequest):
-    path = _resolve_pv_dataset(req.dataset_path)
+    path = _resolve_pv_dataset(req.dataset_path, req.asset_id)
     try:
         df = pd.read_csv(path)
         if "power" not in df.columns and "solar_gen_mw" in df.columns:
             df["power"] = pd.to_numeric(df["solar_gen_mw"], errors="coerce") * 1000.0
-        cfg = _build_calibrated_config(df)
-        m_dir = _resolve_model_dir(path)
+        eff_asset_id = _infer_asset_id(path, df, req.asset_id)
+        cfg = _build_calibrated_config(df, default_id=eff_asset_id)
+        m_dir = _resolve_model_dir(path, asset_id=eff_asset_id)
         target_col = "power"
-        if req.model_type.lower() == "lightgbm":
+        m_lower = req.model_type.lower()
+        if m_lower == "lightgbm":
             forecaster = PVLightGBMForecaster(cfg, model_dir=m_dir)
             meta = forecaster.train(df, target_col=target_col, n_estimators=req.n_estimators, learning_rate=req.learning_rate)
+        elif m_lower == "pytorch_lstm":
+            forecaster = PVPyTorchLSTMForecaster(cfg, model_dir=m_dir)
+            meta = forecaster.train(df, target_col=target_col)
         else:
             forecaster = PVXGBoostForecaster(cfg, model_dir=m_dir)
             meta = forecaster.train(df, target_col=target_col, n_estimators=req.n_estimators, learning_rate=req.learning_rate)
 
         return {
             "status": "success",
+            "asset_id": eff_asset_id,
             "model_type": req.model_type,
             "metrics": meta.get("metrics"),
             "improvement_pct": meta.get("improvement_over_baseline_pct"),
@@ -221,13 +386,14 @@ def train_pv_forecast(req: PVTrainRequest):
 
 @router.post("/forecast/predict")
 def predict_pv_forecast(req: PVPredictRequest):
-    path = _resolve_pv_dataset(req.dataset_path)
+    path = _resolve_pv_dataset(req.dataset_path, req.asset_id)
     try:
         df = pd.read_csv(path)
         if "power" not in df.columns and "solar_gen_mw" in df.columns:
             df["power"] = pd.to_numeric(df["solar_gen_mw"], errors="coerce") * 1000.0
-        cfg = _build_calibrated_config(df)
-        m_dir = _resolve_model_dir(path)
+        eff_asset_id = _infer_asset_id(path, df, req.asset_id)
+        cfg = _build_calibrated_config(df, default_id=eff_asset_id)
+        m_dir = _resolve_model_dir(path, asset_id=eff_asset_id)
 
         # If dataset is 15-minute resolution and user requests default 24h (24), scale to 96 steps (24 hours)
         horizon = req.horizon
@@ -237,8 +403,16 @@ def predict_pv_forecast(req: PVPredictRequest):
             if 800 <= med_sec <= 1000 and horizon == 24:
                 horizon = 96
 
-        if req.model_type.lower() == "lightgbm":
+        m_lower = req.model_type.lower()
+        if m_lower == "lightgbm":
             forecaster = PVLightGBMForecaster(cfg, model_dir=m_dir)
+            try:
+                preds = forecaster.predict(df, horizon=horizon)
+            except RuntimeError:
+                forecaster.train(df, target_col="power")
+                preds = forecaster.predict(df, horizon=horizon)
+        elif m_lower == "pytorch_lstm":
+            forecaster = PVPyTorchLSTMForecaster(cfg, model_dir=m_dir)
             try:
                 preds = forecaster.predict(df, horizon=horizon)
             except RuntimeError:
@@ -265,12 +439,20 @@ def predict_pv_forecast(req: PVPredictRequest):
 
 def _run_inverter_aware_anomaly_scan(path: str, df: pd.DataFrame, cfg: PVSystemConfig, explicit_path: Optional[str]):
     """
-    If running on the default aggregate plant dataset and the companion inverter-level CSV exists,
+    If running on Gandikota aggregate plant datasets and the companion inverter-level CSV exists,
     evaluate sample inverters with per-inverter capacity calibration so individual inverter trip
     events are not masked by the 22-inverter aggregate sum.
     """
-    inv_path = _resolve_repo_file("data/datasets/kaggle_solar/plant_1_inverters.csv")
-    if explicit_path is None and inv_path and "plant_1_aggregate" in path.replace("\\", "/"):
+    norm = path.replace("\\", "/")
+    inv_rel = None
+    if explicit_path is None:
+        if "plant_1_aggregate" in norm:
+            inv_rel = "data/datasets/kaggle_solar/plant_1_inverters.csv"
+        elif "plant_2_aggregate" in norm:
+            inv_rel = "data/datasets/kaggle_solar/plant_2_inverters.csv"
+
+    inv_path = _resolve_repo_file(inv_rel) if inv_rel else None
+    if inv_path:
         try:
             df_inv_all = pd.read_csv(inv_path)
             sample_invs = df_inv_all["panel_id"].unique()[:3]
@@ -292,13 +474,14 @@ def _run_inverter_aware_anomaly_scan(path: str, df: pd.DataFrame, cfg: PVSystemC
 
 
 @router.post("/anomaly/detect")
-def detect_anomalies(dataset_path: Optional[str] = None):
-    path = _resolve_pv_dataset(dataset_path)
+def detect_anomalies(dataset_path: Optional[str] = None, asset_id: Optional[str] = None):
+    path = _resolve_pv_dataset(dataset_path, asset_id)
     try:
         df = pd.read_csv(path)
         if "power" not in df.columns and "solar_gen_mw" in df.columns:
             df["power"] = pd.to_numeric(df["solar_gen_mw"], errors="coerce") * 1000.0
-        cfg = _build_calibrated_config(df)
+        eff_id = _infer_asset_id(path, df, asset_id)
+        cfg = _build_calibrated_config(df, default_id=eff_id)
         events = _run_inverter_aware_anomaly_scan(path, df, cfg, dataset_path)
         return {
             "status": "success",
@@ -311,13 +494,14 @@ def detect_anomalies(dataset_path: Optional[str] = None):
 
 
 @router.post("/soiling/analyze")
-def analyze_soiling(dataset_path: Optional[str] = None):
-    path = _resolve_pv_dataset(dataset_path)
+def analyze_soiling(dataset_path: Optional[str] = None, asset_id: Optional[str] = None):
+    path = _resolve_pv_dataset(dataset_path, asset_id)
     try:
         df = pd.read_csv(path)
         if "power" not in df.columns and "solar_gen_mw" in df.columns:
             df["power"] = pd.to_numeric(df["solar_gen_mw"], errors="coerce") * 1000.0
-        cfg = _build_calibrated_config(df)
+        eff_id = _infer_asset_id(path, df, asset_id)
+        cfg = _build_calibrated_config(df, default_id=eff_id)
         analyzer = SoilingAnalyzer(cfg)
         result = analyzer.analyze_soiling(df)
         return result.to_dict()
@@ -326,13 +510,14 @@ def analyze_soiling(dataset_path: Optional[str] = None):
 
 
 @router.post("/degradation/analyze")
-def analyze_degradation(dataset_path: Optional[str] = None):
-    path = _resolve_pv_dataset(dataset_path)
+def analyze_degradation(dataset_path: Optional[str] = None, asset_id: Optional[str] = None):
+    path = _resolve_pv_dataset(dataset_path, asset_id)
     try:
         df = pd.read_csv(path)
         if "power" not in df.columns and "solar_gen_mw" in df.columns:
             df["power"] = pd.to_numeric(df["solar_gen_mw"], errors="coerce") * 1000.0
-        cfg = _build_calibrated_config(df)
+        eff_id = _infer_asset_id(path, df, asset_id)
+        cfg = _build_calibrated_config(df, default_id=eff_id)
         analyzer = DegradationAnalyzer(cfg)
         target_col = "power" if "power" in df.columns else "solar_gen_mw"
         result = analyzer.analyze_degradation(df, target_col=target_col)
@@ -342,13 +527,14 @@ def analyze_degradation(dataset_path: Optional[str] = None):
 
 
 @router.post("/maintenance/recommendations")
-def get_maintenance_recommendations(dataset_path: Optional[str] = None):
-    path = _resolve_pv_dataset(dataset_path)
+def get_maintenance_recommendations(dataset_path: Optional[str] = None, asset_id: Optional[str] = None):
+    path = _resolve_pv_dataset(dataset_path, asset_id)
     try:
         df = pd.read_csv(path)
         if "power" not in df.columns and "solar_gen_mw" in df.columns:
             df["power"] = pd.to_numeric(df["solar_gen_mw"], errors="coerce") * 1000.0
-        cfg = _build_calibrated_config(df)
+        eff_id = _infer_asset_id(path, df, asset_id)
+        cfg = _build_calibrated_config(df, default_id=eff_id)
         events = _run_inverter_aware_anomaly_scan(path, df, cfg, dataset_path)
         recs = maintenance_advisor.generate_recommendations(
             asset_id=cfg.system_id,
@@ -389,19 +575,23 @@ def coupled_dispatch_step(req: PVCoupledDispatchStepRequest):
 
 
 @router.get("/summary")
-def get_solar_pv_dashboard_summary(model_type: str = Query("xgboost")):
+def get_solar_pv_dashboard_summary(
+    model_type: str = Query("xgboost"),
+    asset_id: Optional[str] = Query(None),
+):
     """
     Comprehensive dashboard summary endpoint uniting real dataset telemetry,
     forecasting, model evaluation metrics, soiling, degradation, anomalies,
-    predictive maintenance, and co-located BESS dispatch.
+    predictive maintenance, and co-located BESS dispatch across multiple assets.
     """
-    path = _resolve_pv_dataset(None)
+    path = _resolve_pv_dataset(None, asset_id=asset_id)
     try:
         df = pd.read_csv(path)
         if "power" not in df.columns and "solar_gen_mw" in df.columns:
             df["power"] = pd.to_numeric(df["solar_gen_mw"], errors="coerce") * 1000.0
-        cfg = _build_calibrated_config(df)
-        m_dir = _resolve_model_dir(path)
+        eff_asset_id = _infer_asset_id(path, df, asset_id)
+        cfg = _build_calibrated_config(df, default_id=eff_asset_id)
+        m_dir = _resolve_model_dir(path, asset_id=eff_asset_id)
 
         # Load archive summary if present
         archive_summary = {}
@@ -410,20 +600,37 @@ def get_solar_pv_dashboard_summary(model_type: str = Query("xgboost")):
             with open(arch_path, "r") as f:
                 archive_summary = json.load(f)
 
-        # Load model metadata
-        xgb_meta = {}
-        lgb_meta = {}
+        # Load model metadata (auto-populate if missing and dataset is large enough)
+        xgb_meta: Dict[str, Any] = {}
+        lgb_meta: Dict[str, Any] = {}
+        lstm_meta: Dict[str, Any] = {}
         xgb_meta_path = os.path.join(m_dir, "solar_xgb_metadata.json")
         lgb_meta_path = os.path.join(m_dir, "solar_lgb_metadata.json")
+        lstm_meta_path = os.path.join(m_dir, "solar_lstm_metadata.json")
         if os.path.exists(xgb_meta_path):
             with open(xgb_meta_path, "r") as f:
                 xgb_meta = json.load(f)
         if os.path.exists(lgb_meta_path):
             with open(lgb_meta_path, "r") as f:
                 lgb_meta = json.load(f)
+        if os.path.exists(lstm_meta_path):
+            with open(lstm_meta_path, "r") as f:
+                lstm_meta = json.load(f)
 
         # 24h forecast
-        forecast_payload = predict_pv_forecast(PVPredictRequest(dataset_path=path, horizon=24, model_type=model_type))
+        forecast_payload = predict_pv_forecast(
+            PVPredictRequest(dataset_path=path, asset_id=eff_asset_id, horizon=24, model_type=model_type)
+        )
+        # Re-read metadata in case predict triggered lazy training for Plant 2 / LSTM / custom asset
+        if not xgb_meta and os.path.exists(xgb_meta_path):
+            with open(xgb_meta_path, "r") as f:
+                xgb_meta = json.load(f)
+        if not lgb_meta and os.path.exists(lgb_meta_path):
+            with open(lgb_meta_path, "r") as f:
+                lgb_meta = json.load(f)
+        if not lstm_meta and os.path.exists(lstm_meta_path):
+            with open(lstm_meta_path, "r") as f:
+                lstm_meta = json.load(f)
 
         # Soiling & Degradation
         soiling_res = SoilingAnalyzer(cfg).analyze_soiling(df).to_dict()
@@ -434,7 +641,7 @@ def get_solar_pv_dashboard_summary(model_type: str = Query("xgboost")):
         recs = maintenance_advisor.generate_recommendations(
             asset_id=cfg.system_id,
             events=events,
-            analysis_period="34-Day Historical Observation Window",
+            analysis_period="Historical Observation Window",
             missing_data_fields=[c for c in ["voltage", "current", "cleaning_timestamp"] if c not in df.columns]
         )
 
@@ -462,6 +669,7 @@ def get_solar_pv_dashboard_summary(model_type: str = Query("xgboost")):
             "archive_summary": archive_summary,
             "xgboost_metadata": xgb_meta,
             "lightgbm_metadata": lgb_meta,
+            "pytorch_lstm_metadata": lstm_meta,
             "forecast": forecast_payload,
             "soiling": soiling_res,
             "degradation": deg_res,
@@ -475,6 +683,8 @@ def get_solar_pv_dashboard_summary(model_type: str = Query("xgboost")):
             },
             "coupled_dispatch_example": coupled_example
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

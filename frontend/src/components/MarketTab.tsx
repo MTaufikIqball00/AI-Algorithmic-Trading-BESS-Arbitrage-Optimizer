@@ -1,12 +1,10 @@
 import React, { useState, useRef } from "react";
 import {
-  TrendingUp,
   Cpu,
   UploadCloud,
   CheckCircle2,
   AlertCircle,
   BarChart2,
-  Layers,
   Sparkles,
   Info,
   FileSpreadsheet,
@@ -18,13 +16,11 @@ import {
 } from "lucide-react";
 import {
   ResponsiveContainer,
-  LineChart,
   Line,
   XAxis,
   YAxis,
   Tooltip,
   CartesianGrid,
-  Legend,
   Area,
   ComposedChart,
   BarChart,
@@ -63,7 +59,6 @@ export const MarketTab: React.FC<MarketTabProps> = ({
   onTrainModel,
   onImportCsv,
 }) => {
-  const [horizon, setHorizon] = useState<number>(24);
   const [isTraining, setIsTraining] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [csvText, setCsvText] = useState("");
@@ -200,15 +195,6 @@ export const MarketTab: React.FC<MarketTabProps> = ({
     setActiveTab("file");
     setImportStatus(null);
   };
-
-  // Prepare chart data for historical + forecast
-  const historicalSlice = marketPoints.slice(-48).map((p) => ({
-    time: p.timestamp.substring(11, 16),
-    priceActual: p.price_actual,
-    priceDayAhead: p.price_day_ahead,
-    solarGen: p.solar_gen_mw,
-    systemLoad: p.system_load_mw,
-  }));
 
   const activeMarketId = marketPoints[0]?.market_id || "BENCHMARK";
   const currencySymbol =

@@ -2,6 +2,8 @@
 Integration tests for Solar PV endpoints in FastAPI ML service.
 """
 import pytest
+import numpy as np
+import pandas as pd
 from fastapi.testclient import TestClient
 import os
 import sys
@@ -73,4 +75,60 @@ def test_solar_pv_summary_endpoint():
     assert "degradation" in data
     assert "maintenance" in data
     assert "coupled_dispatch_example" in data
+
+
+def test_solar_pv_multi_asset_and_lstm_endpoints():
+    # 1. List available PV assets (Plant 1 & Plant 2)
+    assets_resp = client.get("/solar_pv/assets")
+    assert assets_resp.status_code == 200
+    assets = assets_resp.json()["assets"]
+    ids = {a["asset_id"] for a in assets}
+    assert "Gandikota_Plant_1" in ids
+    assert "Gandikota_Plant_2" in ids
+
+    # 2. Fetch Plant 2 summary directly
+    p2_resp = client.get("/solar_pv/summary?model_type=xgboost&asset_id=Gandikota_Plant_2")
+    assert p2_resp.status_code == 200
+    p2_data = p2_resp.json()
+    assert p2_data["asset_id"] == "Gandikota_Plant_2"
+    assert len(p2_data["forecast"]["points"]) == 96
+
+    # 3. Fetch PyTorch LSTM forecast model on Plant 1
+    lstm_resp = client.get("/solar_pv/summary?model_type=pytorch_lstm&asset_id=Gandikota_Plant_1")
+    assert lstm_resp.status_code == 200
+    lstm_data = lstm_resp.json()
+    assert lstm_data["asset_id"] == "Gandikota_Plant_1"
+    assert "pytorch_lstm_metadata" in lstm_data
+    assert lstm_data["pytorch_lstm_metadata"].get("metrics", {}).get("r2_score", 0.0) > 0.5
+
+
+def test_solar_pv_custom_csv_import_roundtrip():
+    dates = pd.date_range("2024-06-01", periods=24, freq="1h", tz="UTC")
+    hours = np.arange(24)
+    pw = np.maximum(0.0, 500.0 * np.sin(((hours - 6) / 12.0) * np.pi))
+    df_csv = pd.DataFrame({
+        "timestamp": [d.isoformat() for d in dates],
+        "power": pw,
+        "irradiance": pw * 1.4,
+    }).to_csv(index=False)
+
+    test_asset_id = "pytest_temp_solar_array"
+    expected_csv = os.path.join(repo_dir, "data", "datasets", "pv_imported", f"{test_asset_id}.csv")
+    try:
+        imp_resp = client.post("/solar_pv/import", json={
+            "csv_content": df_csv,
+            "asset_id": test_asset_id,
+        })
+        assert imp_resp.status_code == 200
+        imp_data = imp_resp.json()
+        assert imp_data["status"] == "success"
+        assert imp_data["asset_id"] == test_asset_id
+        assert imp_data["imported_records"] == 24
+
+        assets_resp = client.get("/solar_pv/assets")
+        ids = {a["asset_id"] for a in assets_resp.json()["assets"]}
+        assert test_asset_id in ids
+    finally:
+        if os.path.exists(expected_csv):
+            os.remove(expected_csv)
 

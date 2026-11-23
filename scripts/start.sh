@@ -23,7 +23,7 @@ echo "[2/4] Starting Python ML Service (port 8231)..."
 echo $! > "$ML_PID_FILE"
 
 echo "[3/4] Starting Rust Control Plane API (port 8230)..."
-(cd "$ROOT_DIR/backend" && cargo run > "$LOGS_DIR/backend.log" 2>&1) &
+(cd "$ROOT_DIR" && cargo run --manifest-path "$ROOT_DIR/backend/Cargo.toml" > "$LOGS_DIR/backend.log" 2>&1) &
 echo $! > "$BACKEND_PID_FILE"
 
 echo "[4/4] Starting Frontend Dev Server (port 3230)..."

@@ -19,5 +19,37 @@ export default defineConfig({
         ws: true,
       }
     }
+  },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: 'vendor-recharts',
+              test: /node_modules[\\/](recharts|victory-vendor|d3-.*)[\\/]/,
+              priority: 20,
+              maxSize: 380000,
+            },
+            {
+              name: 'vendor-icons',
+              test: /node_modules[\\/]lucide-react[\\/]/,
+              priority: 15,
+            },
+            {
+              name: 'vendor-libs',
+              test: /node_modules[\\/]/,
+              priority: 10,
+              maxSize: 380000,
+            },
+          ],
+        },
+      },
+    },
   }
 })

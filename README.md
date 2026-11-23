@@ -9,6 +9,8 @@
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-v4-38B2AC?logo=tailwind-css&logoColor=white)](https://tailwindcss.com/)
+[![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
+[![CI](https://img.shields.io/badge/GitHub_Actions-CI-2088FF?logo=github-actions&logoColor=white)](.github/workflows/ci.yml)
 [![Vercel](https://img.shields.io/badge/Deploy-Vercel-black?logo=vercel)](https://vercel.com/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
@@ -98,19 +100,23 @@ flowchart TD
         BacktestEngine["Deterministic Replay Backtester (Tanpa Lookahead)"]
         RiskManager["Manajemen Risiko Pre-Trade & Tombol Darurat"]
         SolarProxy["Proxy & Native Fallback Surya (/api/solar/*)"]
+        RlProxy["Proxy & Fallback PPO (/api/rl/*)"]
+        CopilotProxy["Advisory Proxy Co-Pilot (/api/copilot/explain)"]
         PaperAdapter["Adapter Paper Trading (Latensi & Slippage Realistis)"]
         LiveAdapter["Adapter Pasar Riil (Terkunci Aman)"]
         DB[("Penyimpanan SQLite WAL & Jejak Audit")]
     end
 
     subgraph Python ["Python ML Microservice (Port 8231)"]
-        FastAPIApp["FastAPI REST Service"]
+        FastAPIApp["FastAPI REST Service (Lifespan Handler)"]
         XGBoostModel["XGBoost Price Forecaster + Interval Ketidakpastian"]
-        PPOModel["PyTorch PPO Agent (Aksi Terikat Fisik)"]
+        PPOModel["PyTorch PPO Agent (9-dim Arbitrase & 12-dim Hybrid Solar)"]
+        CopilotAdapter["Read-Only AI Co-Pilot (Qwen/Llama + Deterministic Fallback)"]
         subgraph SolarModule ["Modul Surya (solar_pv/)"]
             SolarPhysics["Engine Fisika Surya (IEC 61724 / Sandia NOCT)"]
             SolarXGB["PV XGBoost Forecaster (R² 0.9312)"]
             SolarLGB["PV LightGBM Forecaster (R² 0.9271)"]
+            SolarLSTM["PV PyTorch LSTM Forecaster (R² 0.9361)"]
             AnomalyEngine["Deteksi Anomali & Klasifikasi Akar Masalah"]
             SoilingAnalyzer["Analisis Soiling & Gerbang 365 Hari Degradasi"]
             MaintenanceAdvisor["Rekomendasi Predictive Maintenance O&M"]
@@ -122,7 +128,7 @@ flowchart TD
         CAISOData["Benchmark CAISO SP-15 2024 (8.784 Jam Diverifikasi)"]
         GandikotaData["Kaggle Gandikota Solar Utility (Plant 1 & 2: 136.472 Baris)"]
         OPSDData["Dataset Pasar Eropa OPSD (Jerman 2019/2020)"]
-        CSVImporter["Pengimpor CSV Kustom (Validasi Skema & Auto-Train)"]
+        CSVImporter["Pengimpor CSV BESS & PV Multi-Aset (Validasi & Auto-Train)"]
     end
 
     UI -->|HTTP Proxy /api| AxumServer
@@ -131,12 +137,17 @@ flowchart TD
     AxumServer --> BacktestEngine
     AxumServer --> RiskManager
     AxumServer --> SolarProxy
+    AxumServer --> RlProxy
+    AxumServer --> CopilotProxy
     AxumServer --> PaperAdapter
     AxumServer --> DB
     AxumServer -->|Internal JSON RPC| FastAPIApp
     SolarProxy -->|HTTP REST /solar_pv/*| FastAPIApp
+    RlProxy -->|HTTP REST /rl/*| FastAPIApp
+    CopilotProxy -->|HTTP REST /copilot/*| FastAPIApp
     FastAPIApp --> XGBoostModel
     FastAPIApp --> PPOModel
+    FastAPIApp --> CopilotAdapter
     FastAPIApp --> SolarModule
     CAISOData --> AxumServer
     GandikotaData --> SolarModule
@@ -269,14 +280,21 @@ $$
 
 ---
 
-### B. Machine Learning Peramalan Surya Resolusi 15-Menit
-Divalidasi langsung pada dataset riil Gandikota Solar Utility Plant 1 (~29,15 MW AC / 32,27 MWp DC):
-- **Feature Engineering Kausal Diurnal Peka Frekuensi**: Mendeteksi interval sampling secara dinamis (96 langkah/hari untuk 15-menit), menggeser lag diurnal ($t-96, t-192, t-672$) secara tepat 24 jam, 48 jam, dan 7 hari nyata tanpa kebocoran data masa depan (*zero lookahead*).
-- **Evaluasi Out-of-Sample Walk-Forward (15% Data Terpisah)**:
-  - **Baseline Seasonal Naive (True 24h / 96-step lag)**: MAE **1.788,75 kW**.
-  - **PVXGBoostForecaster**: MAE **1.005,99 kW** (**nMAE: 3,12%**, RMSE **2.009,60 kW**, **$R^2$: 0,9312**, **+43,76% lebih baik dari baseline**).
-  - **PVLightGBMForecaster**: MAE **1.003,26 kW** (**nMAE: 3,11%**, RMSE **2.068,90 kW**, **$R^2$: 0,9271**, **+43,92% lebih baik dari baseline**).
-  - **Peramalan 24 Jam ke Depan (96 Interval)**: Total energi ramalan **143,11 MWh** dengan puncak daya **22,79 MW**, dilengkapi pita ketidakpastian parametrik 80% dan 95% serta pembatasan nol malam hari (*nighttime zero-clamping*).
+### B. Machine Learning & Deep Learning Peramalan Surya Resolusi 15-Menit (Multi-Asset)
+Divalidasi secara *head-to-head* pada pembangkit riil **Gandikota Solar Plant 1 (~29,15 MW AC)** dan **Gandikota Solar Plant 2 (~25,98 MW AC)** menggunakan split kronologis ketat **70% Train / 15% Val / 15% Out-of-Sample Test** (*normalisasi fitur hanya dari slice latih, zero lookahead, nighttime zero-clamp*):
+
+| Pembangkit (15-Min SCADA) | Model / Acuan | MAE (kW) | nMAE (%) | $R^2$ | Peningkatan vs Naive |
+|---|---|---|---|---|---|
+| **Gandikota Plant 1** (3.157 bar) | Night-Zero Seasonal Naive (96-step lag) | `1.788,75` | — | — | Baseline Acuan |
+| **Gandikota Plant 1** (3.157 bar) | `PVXGBoostForecaster` | `1.005,99` | `3,12%` | `0,9312` | `+43,76%` |
+| **Gandikota Plant 1** (3.157 bar) | `PVLightGBMForecaster` | `1.003,26` | `3,11%` | `0,9271` | `+43,92%` |
+| **Gandikota Plant 1** (3.157 bar) | **`PVPyTorchLSTMForecaster` (2-Layer LSTM, seq=12)** | **`977,33`** | **`3,17%`** | **`0,9361`** | **`+45,36%`** *(PICP 80%: 86,86%)* |
+| **Gandikota Plant 2** (3.259 bar) | **`PVXGBoostForecaster`** | **`770,84`** | **`2,81%`** | **`0,9118`** | **`+51,02%`** |
+| **Gandikota Plant 2** (3.259 bar) | `PVLightGBMForecaster` | `822,23` | `3,00%` | `0,9095` | `+47,75%` |
+| **Gandikota Plant 2** (3.259 bar) | `PVPyTorchLSTMForecaster` (2-Layer LSTM, seq=12) | `941,88` | `3,43%` | `0,8945` | `+40,15%` |
+
+- **Dukungan Multi-Aset & Impor PV CSV Kustom**: Terminal UI dan backend (`GET /api/solar/assets`, `POST /api/solar/import`) mendukung peralihan dinamis antara `Gandikota_Plant_1`, `Gandikota_Plant_2`, serta berkas CSV telemetri PV kustom dengan pembangkitan *model directory* terisolasi per aset.
+- **Peramalan 24 Jam ke Depan (96 Interval)**: Dilengkapi pita ketidakpastian parametrik 80% & 95% serta pembatasan daya nol saat elevasi matahari $\le 0^\circ$ (*nighttime zero-clamping*).
 
 ---
 
@@ -338,9 +356,11 @@ $$
 
 ---
 
-### B. Kebijakan Reinforcement Learning PPO (PyTorch)
-- **Lingkungan Kompatibel Gymnasium**: Markov Decision Process (MDP) yang memodelkan SoC baterai, harga LMP pasar, perkiraan Day-Ahead, *forecast spread*, waktu kalender, dan status dispatch saat ini.
-- **Ruang Aksi Kontinu**: $a \in [-1.0, 1.0]$ mewakili rasio daya pengisian atau pelepasan terhadap daya nominal.
+### B. Kebijakan Reinforcement Learning PPO (PyTorch) — Arbitrase & Co-Located Hybrid
+- **Mode Dual Lingkungan Gymnasium (`BessEnv`)**:
+  - **Pure Arbitrage (9-Dim State)**: Memodelkan SoC baterai, harga LMP pasar, 3 horizon perkiraan Day-Ahead, serta kalender siklikal (`hour_sin/cos`, `dow_sin/cos`).
+  - **Co-Located Hybrid Solar+BESS (12-Dim State)**: Memperluas observasi dengan `[solar_now_norm, solar_ahead_proxy_norm, poi_headroom_ratio]`, memprioritaskan surya lokal ke beban fasilitas, menyerap surplus surya ke BESS pada biaya beli grid **$0/MWh**, membatasi ekspor di *Point of Interconnection* (`poi_limit_mw`), serta menerapkan penalti *curtailment*.
+- **Pemuatan Bobot Otomatis & Sinkronisasi Lifespan**: Saat ML Service menyala, handler `lifespan` otomatis memuat bobot terlatih `ppo_bess_best.pt` / `ppo_bess_model.pt` dan `ppo_hybrid_bess_best.pt`.
 - **Proyeksi Aksi Terikat Analitik (Analytic Action Projection)**:
 
 $$
@@ -351,20 +371,26 @@ Fungsi proyeksi analitik ini memetakan aksi agen secara matematis ke batas fisik
 
 ---
 
+### C. Read-Only AI O&M & Dispatch Co-Pilot (Opsional: Qwen / Llama)
+Terminal dilengkapi asisten penjelas *read-only* (`POST /api/copilot/explain` $\rightarrow$ `ml_service/copilot.py`):
+- **Integrasi LLM Fleksibel**: Mendukung endpoint kompatibel OpenAI atau Ollama lokal (`LLM_API_BASE_URL=http://127.0.0.1:11434/v1`, `LLM_MODEL=qwen2.5:7b` / Llama 3).
+- **Fallback Deterministik Berbasis Bukti**: Jika variabel lingkungan LLM tidak disetel atau server offline, sistem otomatis menyajikan ringkasan narasi berbasis bukti telemetri (*deterministic rule-grounded fallback*) dengan **zero halusinasi**.
+- **Keamanan Read-Only Mutlak**: Co-Pilot hanya membaca konteks JSON terverifikasi dan **tidak memiliki jalur eksekusi ke Digital Twin, Order Desk, maupun Risk Manager**.
+
+---
+
 ## 7. Terminal Trading Frontend
 
-Antarmuka dibangun dengan **React 19**, **TypeScript**, **Tailwind CSS v4**, **Recharts**, dan **Lucide Icons**, mencakup 9 panel fungsional:
+Antarmuka dibangun dengan **React 19**, **TypeScript**, **Tailwind CSS v4**, **Recharts**, dan **Lucide Icons** dengan *lazy route code-splitting* (`React.lazy` + Vite/Rolldown chunking $< 220\text{ kB}$ per berkas), **indikator status koneksi jujur** (`LIVE BACKEND (8230/8231)` vs `CLOUD SIMULATION (VERCEL)`), dan **0 peringatan linter `oxlint`**, mencakup 9 panel fungsional:
 
 1. **Ringkasan (Overview Dashboard)**: Ticker harga pasar terkini, meteran gauge SoC baterai, meteran SOH, jadwal dispatch 24 jam, dan metrik PnL arbitrase.
 2. **Pasar & Prediksi (Market & Forecast)**: Grafik riwayat LMP dan perkiraan XGBoost dengan pita keyakinan 80%/95%, metrik kesalahan evaluasi (MAE, RMSE, MAPE), dan pengimpor file CSV.
-3. **Surya & O&M (Solar PV & O&M Tab)**: 
-   - Grafik interaktif peramalan daya surya 24 jam (96 langkah 15-menit) dengan batas ketidakpastian 80%.
-   - Tombol peralihan model `XGBoost` $\leftrightarrow$ `LightGBM` dan tombol *Retrain PV Model*.
-   - Kartu diagnostik ilmiah IEC 61724 *Soiling Ratio* dan gerbang kecukupan 365 hari degradasi sel.
-   - Tabel anomali multi-inverter dan perintah kerja O&M *predictive maintenance*.
-   - Simulator interaktif *co-located solar + storage dispatch* dengan slider daya surya, beban, dan baterai.
+3. **Surya & O&M (Solar PV & O&M Tab)**:
+   - Pemilih multi-aset (`Gandikota_Plant_1`, `Gandikota_Plant_2`) + pengimpor CSV PV kustom (*Upload PV CSV*).
+   - Perbandingan 3 model peramalan 15-menit (`XGBoost` $\leftrightarrow$ `LightGBM` $\leftrightarrow$ `PyTorch LSTM`) dengan tombol *Retrain PV Model*.
+   - Kartu diagnostik ilmiah IEC 61724 *Soiling Ratio*, gerbang kecukupan 365 hari degradasi sel, tabel anomali multi-inverter, work order O&M, **AI Solar O&M Co-Pilot Drawer**, dan simulator interaktif *co-located solar + storage dispatch*.
 4. **Digital Twin Baterai (Battery Digital Twin)**: Pengatur parameter perangkat keras interaktif (Kapasitas MWh, Daya Inverter MW, Efisiensi, Biaya Penggantian) dilengkapi simulator eksekusi daya satu langkah.
-5. **Lab Strategi PPO (Strategy Lab)**: Kurva pelatihan actor-critic, diagnostik proyeksi aksi, dan papan peringkat perbandingan performa antar strategi.
+5. **Lab Strategi PPO (Strategy Lab)**: Terhubung langsung ke `POST /api/rl/train`, `/api/rl/evaluate`, dan `/api/rl/act` (dengan sakelar *Hybrid Solar+BESS Mode* 12-dim, kurva episode training nyata, probe aksi real-time, tabel komparasi *out-of-sample*, dan **AI Dispatch Co-Pilot Drawer**).
 6. **Perencana Dispatch (Dispatch Planner)**: Tabel rencana 24 jam ke depan berisi harga, daya MW yang direkomendasikan, proyeksi SoC, estimasi margin, dan penjelasan rasional algoritma.
 7. **Backtesting & Risiko (Backtesting & Risk)**: Pemutaran ulang deterministik multi-bulan, kurva ekuitas interaktif, visualisasi drawdown, dan kurva analisis sensitivitas parameter (Efisiensi, Biaya Degradasi, Daya MW).
 8. **Bidding & Meja Order (Orders Desk)**: Terminal eksekusi paper trading, pratinjau pemeriksaan risiko pra-perdagangan, riwayat order, dan indikator penguncian pasar riil.
@@ -407,10 +433,16 @@ Rust Control Plane (`port 8230`) dan Python ML Engine (`port 8231`) menyediakan 
 | `/api/forecast/predict` | `GET` | Menjalankan inferensi XGBoost harga pasar lengkap dengan pita keyakinan |
 | `/api/forecast/train` | `POST` | Memicu pelatihan ulang model XGBoost harga pasar pada dataset aktif |
 | `/api/forecast/metrics` | `GET` | Mengambil metrik evaluasi peramalan harga pasar |
-| `/api/solar/summary` | `GET` | Ringkasan terintegrasi daya surya: telemetri, ramalan 24j, soiling, degradasi, O&M |
-| `/api/solar/forecast` | `GET` | Peramalan daya surya 24 jam (96 langkah 15-menit via XGBoost/LightGBM) |
-| `/api/solar/train` | `POST` | Melatih ulang model peramalan fotovoltaik |
+| `/api/solar/assets` | `GET` | Daftar pembangkit surya tersedia (`Gandikota_Plant_1`, `Plant_2`, impor CSV) |
+| `/api/solar/import` | `POST` | Impor & validasi dataset telemetri PV CSV kustom per aset |
+| `/api/solar/summary` | `GET` | Ringkasan terintegrasi daya surya: telemetri multi-aset, ramalan 24j, soiling, O&M |
+| `/api/solar/forecast` | `GET` | Peramalan daya surya 24 jam (96 langkah 15-menit via XGBoost/LightGBM/PyTorch LSTM) |
+| `/api/solar/train` | `POST` | Melatih ulang model peramalan fotovoltaik per aset |
 | `/api/solar/coupled-dispatch` | `POST` | Simulasi satu langkah coupled dispatch surya + BESS berkeadilan energi |
+| `/api/rl/train` | `POST` | Melatih agen PyTorch PPO (Arbitrase 9-dim atau Hybrid Solar+BESS 12-dim) |
+| `/api/rl/act` | `POST` | Inferensi aksi dispatch real-time terikat batas fisik dari kebijakan PPO |
+| `/api/rl/evaluate` | `POST` | Evaluasi *out-of-sample* Idle vs Dynamic Threshold Heuristic vs PPO |
+| `/api/copilot/explain` | `POST` | Penjelasan naratif *read-only* AI Co-Pilot (Qwen/Llama atau deterministic fallback) |
 | `/api/strategy/backtest` | `POST` | Menjalankan backtest deterministik membandingkan strategi vs baseline adil |
 | `/api/strategy/sensitivity` | `GET` | Menjalankan analisis sensitivitas multi-parameter |
 | `/api/dispatch/plan` | `GET` | Membuat jadwal rekomendasi dispatch 24 jam ke depan |
@@ -426,7 +458,17 @@ Rust Control Plane (`port 8230`) dan Python ML Engine (`port 8231`) menyediakan 
 ### Prasyarat Sistem Lokal
 - **Rust & Cargo** (versi 1.75 atau lebih baru)
 - **Node.js** (versi 18 atau lebih baru) & **npm**
-- **Python** (versi 3.10 atau lebih baru) dengan pustaka `pip install -r requirements.txt` atau `uvicorn`, `fastapi`, `xgboost`, `lightgbm`, `torch`, `pandas`, `scipy`
+- **Python** (versi 3.10 atau lebih baru): instal semua dependensi langsung melalui `pip install -r requirements.txt`
+
+### Menjalankan dengan Docker Compose (Produksi Kontainer)
+```bash
+# Menyalakan full-stack (Python ML 8231, Rust Backend 8230, Frontend Nginx 3230)
+docker compose up --build
+
+# Opsional: ikut menjalankan Ollama lokal untuk AI Co-Pilot Qwen/Llama
+docker compose --profile llm up --build
+```
+Pipeline CI otomatis tersedia di [`.github/workflows/ci.yml`](.github/workflows/ci.yml) untuk memvalidasi `pytest`, `cargo clippy -- -D warnings`, `cargo test`, `oxlint`, dan `vite build`.
 
 ### Menjalankan di Windows (Satu Kali Klik)
 ```cmd
@@ -458,9 +500,9 @@ Repositori ini telah dilengkapi file konfigurasi [vercel.json](vercel.json) dan 
 
 ## 11. Verifikasi Pengujian & Quality Gates
 
-Seluruh suite pengujian otomatis telah dijalankan dan diverifikasi lulus **100% (45 passed, 0 failed)**:
+Seluruh suite pengujian otomatis telah dijalankan dan diverifikasi lulus **100% (55 passed, 0 failed)**:
 
-### A. Pengujian Python ML Microservice & Solar PV Engine (40 Passed)
+### A. Pengujian Python ML Microservice & Solar PV Engine (46 Passed)
 ```bash
 python -m pytest -v
 ```
@@ -469,30 +511,30 @@ python -m pytest -v
 - `solar_pv/tests/test_cleaning.py` (5 tes): Memverifikasi penanganan sentinel, pelestarian daya $\ge 10\text{ MW}$, dan nol malam hari.
 - `solar_pv/tests/test_validation.py` (4 tes): Memverifikasi urutan waktu, deteksi duplikasi, dan batasan rentang fisik.
 - `solar_pv/tests/test_features_and_leakage.py` (2 tes): Membuktikan nol kebocoran masa depan (`shift(1)`), geometri matahari, dan lag peka frekuensi 15-menit.
-- `solar_pv/tests/test_forecasting.py` (5 tes): Memvalidasi split kronologis 70/15/15, walk-forward CV, baseline seasonal naive 96-step, serta inferensi XGBoost dan LightGBM.
+- `solar_pv/tests/test_forecasting.py` (6 tes): Memvalidasi split kronologis 70/15/15, walk-forward CV, baseline seasonal naive 96-step, serta XGBoost, LightGBM, dan PyTorch LSTM (*save/reload* + pembatasan nol malam hari).
 - `solar_pv/tests/test_anomaly_and_unknown.py` (4 tes): Memverifikasi klasifikasi berbasis bukti dan kepatuhan fallback ke `UNKNOWN_NEEDS_INVESTIGATION`.
 - `solar_pv/tests/test_soiling_and_degradation.py` (4 tes): Memverifikasi pemulihan wash soiling dan kepatuhan gerbang kecukupan 365 hari degradasi.
 - `solar_pv/tests/test_maintenance_and_bess.py` (4 tes): Memverifikasi prioritas work order O&M dan kekekalan energi coupled dispatch surya + BESS.
-- `ml_service/tests/test_ml_service.py` (3 tes): Memverifikasi rute harga pasar dan agen PPO.
-- `ml_service/tests/test_solar_pv_integration.py` (4 tes): Memverifikasi endpoint integrasi surya (`/health`, `/generate-synthetic`, `/coupled-dispatch`, `/summary`).
+- `ml_service/tests/test_ml_service.py` (6 tes): Memverifikasi feature engineering, lingkungan BESS 9-dim & Hybrid Solar 12-dim, pemuatan bobot PPO, rute `/rl/*`, serta Co-Pilot fallback dan mock LLM OpenAI/Ollama.
+- `ml_service/tests/test_solar_pv_integration.py` (6 tes): Memverifikasi endpoint multi-aset surya (`/assets`, `/summary` Plant 2 & PyTorch LSTM, `/import`, `/coupled-dispatch`).
 
-### B. Pengujian Backend Rust & Linter Ketat (5 Passed)
+### B. Pengujian Backend Rust & Linter Ketat (9 Passed, 0 Warnings)
 ```bash
-cd backend
-cargo test
+cargo clippy --manifest-path backend/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path backend/Cargo.toml
 ```
 *Pengujian yang Berhasil:*
-- `test_round_trip_efficiency_and_losses`: Efisiensi bolak-balik non-linear 88,36% dan pemotongan rugi termal.
-- `test_hard_soc_bounds_enforcement`: Memastikan SoC tidak pernah melanggar batas 5% s.d. 95%.
-- `test_inverter_power_rating_limit`: Penolakan order saat melebihi batas MW inverter.
-- `test_kill_switch_blocks_orders`: Penghentian order seketika saat tombol darurat aktif.
-- `test_backtest_determinism_and_baselines`: Pemutaran ulang backtest 100% deterministik.
+- `test_round_trip_efficiency_and_losses`, `test_hard_soc_bounds_enforcement` (`test_battery_twin.rs`)
+- `test_inverter_power_rating_limit`, `test_kill_switch_blocks_orders` (`test_risk_manager.rs`)
+- `test_backtest_determinism_and_baselines` (`test_backtester.rs`)
+- `test_config_resolve_database_url_consolidates_relative_sqlite`, `test_sqlite_store_connects_on_resolved_path`, `test_health_and_rl_proxy_fallback_routes`, `test_solar_multi_asset_and_copilot_routes` (`test_api_routes.rs`)
 
-### C. Build Produksi Frontend TypeScript
+### C. Linter & Build Produksi Frontend TypeScript (0 Warnings, 0 Chunk Alerts)
 ```bash
+node ./frontend/node_modules/oxlint/bin/oxlint ./frontend/src
 npm --prefix frontend run build
 ```
-*Kompilasi TypeScript dan Vite bundle sukses dengan 0 kesalahan.*
+*Analisis statis `oxlint` lulus dengan **0 peringatan & 0 kesalahan**, dan bundle Vite terpecah bersih (`vendor-react`, `vendor-recharts`, serta lazy chunks per tab) tanpa chunk $> 500\text{ kB}$.*
 
 ---
 

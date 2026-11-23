@@ -1,15 +1,44 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, lazy, Suspense } from "react";
 import { Header } from "./components/Header";
-import { OverviewTab } from "./components/OverviewTab";
-import { MarketTab } from "./components/MarketTab";
-import { SolarPvTab } from "./components/SolarPvTab";
-import { BatteryTwinTab } from "./components/BatteryTwinTab";
-import { StrategyLabTab } from "./components/StrategyLabTab";
-import { DispatchPlannerTab } from "./components/DispatchPlannerTab";
-import { BacktestingTab } from "./components/BacktestingTab";
-import { OrdersTab } from "./components/OrdersTab";
-import { DataSourcesTab } from "./components/DataSourcesTab";
 import { api } from "./services/api";
+
+const OverviewTab = lazy(() =>
+  import("./components/OverviewTab").then((m) => ({ default: m.OverviewTab }))
+);
+const MarketTab = lazy(() =>
+  import("./components/MarketTab").then((m) => ({ default: m.MarketTab }))
+);
+const SolarPvTab = lazy(() =>
+  import("./components/SolarPvTab").then((m) => ({ default: m.SolarPvTab }))
+);
+const BatteryTwinTab = lazy(() =>
+  import("./components/BatteryTwinTab").then((m) => ({
+    default: m.BatteryTwinTab,
+  }))
+);
+const StrategyLabTab = lazy(() =>
+  import("./components/StrategyLabTab").then((m) => ({
+    default: m.StrategyLabTab,
+  }))
+);
+const DispatchPlannerTab = lazy(() =>
+  import("./components/DispatchPlannerTab").then((m) => ({
+    default: m.DispatchPlannerTab,
+  }))
+);
+const BacktestingTab = lazy(() =>
+  import("./components/BacktestingTab").then((m) => ({
+    default: m.BacktestingTab,
+  }))
+);
+const OrdersTab = lazy(() =>
+  import("./components/OrdersTab").then((m) => ({ default: m.OrdersTab }))
+);
+const DataSourcesTab = lazy(() =>
+  import("./components/DataSourcesTab").then((m) => ({
+    default: m.DataSourcesTab,
+  }))
+);
 import {
   SystemHealth,
   MarketSummary,
@@ -44,9 +73,8 @@ export function App() {
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const fetchInitialData = useCallback(async () => {
+  const loadDashboardData = useCallback(async () => {
     try {
-      setLoading(true);
       setErrorMsg(null);
 
       const [
@@ -109,15 +137,25 @@ export function App() {
     }
   }, []);
 
+  const fetchInitialData = useCallback(async () => {
+    setLoading(true);
+    await loadDashboardData();
+  }, [loadDashboardData]);
+
   useEffect(() => {
-    fetchInitialData();
+    const bootTimer = setTimeout(() => {
+      void loadDashboardData();
+    }, 0);
     // Poll telemetry every 10 seconds
     const interval = setInterval(() => {
       api.getBessTelemetry().then((tel) => setTelemetry(tel)).catch(() => {});
       api.getHealth().then((h) => setHealth(h)).catch(() => {});
     }, 10000);
-    return () => clearInterval(interval);
-  }, [fetchInitialData]);
+    return () => {
+      clearTimeout(bootTimer);
+      clearInterval(interval);
+    };
+  }, [loadDashboardData]);
 
   // Action Handlers
   const handleToggleKillSwitch = async (active: boolean) => {
@@ -233,7 +271,14 @@ export function App() {
             <p className="text-xs text-slate-400">Loading BESS Optimizer Data...</p>
           </div>
         ) : (
-          <>
+          <Suspense
+            fallback={
+              <div className="h-64 flex flex-col items-center justify-center space-y-2">
+                <div className="w-6 h-6 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin" />
+                <p className="text-xs text-slate-400">Loading module...</p>
+              </div>
+            }
+          >
             {activeTab === "overview" && (
               <OverviewTab
                 summary={summary}
@@ -259,8 +304,8 @@ export function App() {
             {activeTab === "solar" && (
               <SolarPvTab
                 solarSummary={solarSummary}
-                onRefreshSolar={async (modelType) => {
-                  const s = await api.getSolarSummary(modelType).catch(() => null);
+                onRefreshSolar={async (modelType, assetId) => {
+                  const s = await api.getSolarSummary(modelType, assetId).catch(() => null);
                   if (s) setSolarSummary(s);
                 }}
               />
@@ -304,7 +349,7 @@ export function App() {
             {activeTab === "datasources" && (
               <DataSourcesTab summary={summary} auditLogs={auditLogs} />
             )}
-          </>
+          </Suspense>
         )}
       </main>
 

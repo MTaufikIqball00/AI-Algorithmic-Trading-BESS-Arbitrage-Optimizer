@@ -4,12 +4,13 @@ Implements continuous action Actor-Critic with Generalized Advantage Estimation 
 and clipped surrogate objective.
 """
 import os
+import inspect
 import torch
 import torch.nn as nn
 import torch.optim as optim
 from torch.distributions import Normal
 import numpy as np
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional, Tuple
 
 class ActorCritic(nn.Module):
     def __init__(self, state_dim: int = 9, action_dim: int = 1):
@@ -41,6 +42,23 @@ class ActorCritic(nn.Module):
         val = self.critic(feat)
         return dist, val
 
+def _resolve_ppo_model_dir(model_dir: str = "data/models") -> str:
+    """Resolve PPO model directory consistently regardless of working directory."""
+    if os.path.isabs(model_dir):
+        return model_dir
+    base_dir = os.path.dirname(os.path.abspath(__file__))  # ml_service/rl
+    candidates = [
+        os.path.join(base_dir, "..", "..", model_dir),  # <repo_root>/data/models
+        model_dir,
+        os.path.join("..", model_dir),
+        os.path.join(base_dir, "..", model_dir),
+    ]
+    for cand in candidates:
+        if os.path.exists(cand):
+            return os.path.abspath(cand)
+    return os.path.abspath(os.path.join(base_dir, "..", "..", model_dir))
+
+
 class PPOAgent:
     def __init__(
         self,
@@ -55,13 +73,16 @@ class PPOAgent:
         model_dir: str = "data/models"
     ):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.state_dim = state_dim
+        self.action_dim = action_dim
         self.gamma = gamma
         self.gae_lambda = gae_lambda
         self.clip_ratio = clip_ratio
         self.value_coef = value_coef
         self.entropy_coef = entropy_coef
-        self.model_dir = model_dir
-        os.makedirs(model_dir, exist_ok=True)
+        self.model_dir = _resolve_ppo_model_dir(model_dir)
+        os.makedirs(self.model_dir, exist_ok=True)
+        self.loaded_weights: Optional[str] = None
 
         self.policy = ActorCritic(state_dim, action_dim).to(self.device)
         self.optimizer = optim.Adam(self.policy.parameters(), lr=lr)
@@ -132,11 +153,29 @@ class PPOAgent:
     def save(self, filename: str = "ppo_bess_model.pt"):
         path = os.path.join(self.model_dir, filename)
         torch.save(self.policy.state_dict(), path)
+        self.loaded_weights = filename
 
-    def load(self, filename: str = "ppo_bess_model.pt"):
+    def load(self, filename: str = "ppo_bess_model.pt") -> bool:
         path = os.path.join(self.model_dir, filename)
         if os.path.exists(path):
-            self.policy.load_state_dict(torch.load(path, map_location=self.device))
+            load_kwargs: Dict[str, Any] = {"map_location": self.device}
+            if "weights_only" in inspect.signature(torch.load).parameters:
+                load_kwargs["weights_only"] = True
+            self.policy.load_state_dict(torch.load(path, **load_kwargs))
             self.policy.eval()
+            self.loaded_weights = filename
             return True
         return False
+
+    def load_best_available(
+        self,
+        filenames: Tuple[str, ...] = ("ppo_bess_best.pt", "ppo_bess_model.pt", "ppo_bess_latest.pt")
+    ) -> Optional[str]:
+        """Attempt to load the highest-priority saved PPO weights file."""
+        for fname in filenames:
+            try:
+                if self.load(fname):
+                    return fname
+            except Exception:
+                continue
+        return None

@@ -4,8 +4,6 @@ import {
   Send,
   Lock,
   ShieldAlert,
-  ShieldCheck,
-  Clock,
   AlertTriangle,
   CheckCircle2,
   XCircle,

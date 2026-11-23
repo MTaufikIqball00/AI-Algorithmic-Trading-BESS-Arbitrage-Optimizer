@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Sun,
   Zap,
@@ -10,6 +10,7 @@ import {
   Wrench,
   BatteryCharging,
   Activity,
+  UploadCloud,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -25,22 +26,33 @@ import {
 import {
   SolarPvSummaryResponse,
   SolarCoupledDispatchDecision,
+  SolarAssetInfo,
 } from "../types";
 import { api } from "../services/api";
+import { CopilotDrawer } from "./CopilotDrawer";
 
 interface SolarPvTabProps {
   solarSummary: SolarPvSummaryResponse | null;
-  onRefreshSolar: (modelType: "xgboost" | "lightgbm") => Promise<void>;
+  onRefreshSolar: (
+    modelType: "xgboost" | "lightgbm" | "pytorch_lstm",
+    assetId?: string
+  ) => Promise<void>;
 }
 
 export const SolarPvTab: React.FC<SolarPvTabProps> = ({
   solarSummary,
   onRefreshSolar,
 }) => {
-  const [selectedModel, setSelectedModel] = useState<"xgboost" | "lightgbm">(
-    "xgboost"
+  const [selectedAsset, setSelectedAsset] = useState<string>(
+    solarSummary?.asset_id ?? "Gandikota_Plant_1"
   );
+  const [availableAssets, setAvailableAssets] = useState<SolarAssetInfo[]>([]);
+  const [selectedModel, setSelectedModel] = useState<
+    "xgboost" | "lightgbm" | "pytorch_lstm"
+  >("xgboost");
   const [isTraining, setIsTraining] = useState(false);
+  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [simSolarMw, setSimSolarMw] = useState<number>(23.72);
   const [simLoadMw, setSimLoadMw] = useState<number>(5.0);
   const [simSocPct, setSimSocPct] = useState<number>(30.0);
@@ -51,16 +63,63 @@ export const SolarPvTab: React.FC<SolarPvTabProps> = ({
     );
   const [simLoading, setSimLoading] = useState(false);
 
-  const handleModelSwitch = async (m: "xgboost" | "lightgbm") => {
+  useEffect(() => {
+    const t = setTimeout(() => {
+      void api
+        .getSolarAssets()
+        .then((res) => {
+          if (res?.assets) setAvailableAssets(res.assets);
+        })
+        .catch(() => {});
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
+
+  const handleAssetChange = async (newAssetId: string) => {
+    setSelectedAsset(newAssetId);
+    setUploadNotice(null);
+    await onRefreshSolar(selectedModel, newAssetId);
+  };
+
+  const handlePvCsvUpload = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = async (ev) => {
+      const content = (ev.target?.result as string) || "";
+      if (!content.trim()) return;
+      const cleanName = file.name.replace(/\.csv$/i, "").replace(/[^a-zA-Z0-9_-]/g, "_");
+      try {
+        setIsTraining(true);
+        setUploadNotice(null);
+        const res = await api.importSolarCsv(content, cleanName);
+        const listRes = await api.getSolarAssets().catch(() => null);
+        if (listRes?.assets) setAvailableAssets(listRes.assets);
+        setSelectedAsset(res.asset_id);
+        setUploadNotice(
+          `Imported ${res.imported_records} intervals (${res.asset_id}, Quality: ${res.quality_score}/100).`
+        );
+        await onRefreshSolar(selectedModel, res.asset_id);
+      } catch (err: any) {
+        setUploadNotice(`PV import error: ${err?.message ?? "Invalid CSV"}`);
+      } finally {
+        setIsTraining(false);
+        if (fileInputRef.current) fileInputRef.current.value = "";
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleModelSwitch = async (
+    m: "xgboost" | "lightgbm" | "pytorch_lstm"
+  ) => {
     setSelectedModel(m);
-    await onRefreshSolar(m);
+    await onRefreshSolar(m, selectedAsset);
   };
 
   const handleRetrain = async () => {
     try {
       setIsTraining(true);
-      await api.trainSolarModel(selectedModel);
-      await onRefreshSolar(selectedModel);
+      await api.trainSolarModel(selectedModel, selectedAsset);
+      await onRefreshSolar(selectedModel, selectedAsset);
     } finally {
       setIsTraining(false);
     }
@@ -108,6 +167,13 @@ export const SolarPvTab: React.FC<SolarPvTabProps> = ({
   const lgbImp =
     solarSummary?.lightgbm_metadata?.improvement_over_baseline_pct ?? 43.92;
 
+  const lstmMeta = solarSummary?.pytorch_lstm_metadata?.metrics ?? {};
+  const lstmMae = lstmMeta.mae ?? 977.33;
+  const lstmNmae = lstmMeta.nmae_pct ?? 3.17;
+  const lstmR2 = lstmMeta.r2_score ?? 0.9361;
+  const lstmImp =
+    solarSummary?.pytorch_lstm_metadata?.improvement_over_baseline_pct ?? 45.36;
+
   const forecastPoints = solarSummary?.forecast?.points ?? [];
   const chartData = forecastPoints.map((pt, idx) => {
     const tStr = pt.timestamp.length >= 16 ? pt.timestamp.substring(11, 16) : `T+${idx}`;
@@ -147,11 +213,54 @@ export const SolarPvTab: React.FC<SolarPvTabProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center space-x-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={selectedAsset}
+            onChange={(e) => void handleAssetChange(e.target.value)}
+            aria-label="Select Solar PV Asset"
+            className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs font-medium text-slate-200"
+          >
+            {(availableAssets.length > 0
+              ? availableAssets
+              : [
+                  {
+                    asset_id: "Gandikota_Plant_1",
+                    label: "Gandikota Solar Plant 1",
+                  },
+                  {
+                    asset_id: "Gandikota_Plant_2",
+                    label: "Gandikota Solar Plant 2",
+                  },
+                ]
+            ).map((a) => (
+              <option key={a.asset_id} value={a.asset_id}>
+                {a.asset_id}
+              </option>
+            ))}
+          </select>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".csv,text/csv"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) handlePvCsvUpload(f);
+            }}
+          />
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-lg transition flex items-center space-x-1.5 border border-slate-700"
+          >
+            <UploadCloud className="w-3.5 h-3.5 text-amber-400" />
+            <span>Import PV CSV</span>
+          </button>
+
           <div className="inline-flex rounded-lg bg-slate-950 p-1 border border-slate-800">
             <button
               onClick={() => handleModelSwitch("xgboost")}
-              className={`px-3 py-1 text-xs font-semibold rounded-md transition ${
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition ${
                 selectedModel === "xgboost"
                   ? "bg-amber-500 text-slate-950"
                   : "text-slate-400 hover:text-slate-200"
@@ -161,13 +270,23 @@ export const SolarPvTab: React.FC<SolarPvTabProps> = ({
             </button>
             <button
               onClick={() => handleModelSwitch("lightgbm")}
-              className={`px-3 py-1 text-xs font-semibold rounded-md transition ${
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition ${
                 selectedModel === "lightgbm"
                   ? "bg-amber-500 text-slate-950"
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
               LightGBM
+            </button>
+            <button
+              onClick={() => handleModelSwitch("pytorch_lstm")}
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition ${
+                selectedModel === "pytorch_lstm"
+                  ? "bg-amber-500 text-slate-950"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              PyTorch LSTM
             </button>
           </div>
 
@@ -184,8 +303,39 @@ export const SolarPvTab: React.FC<SolarPvTabProps> = ({
         </div>
       </div>
 
-      {/* KPI Metrics Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {uploadNotice && (
+        <div className="p-3 rounded-lg bg-cyan-950/30 border border-cyan-800/60 text-cyan-200 text-xs">
+          {uploadNotice}
+        </div>
+      )}
+
+      {/* Read-Only AI O&M Co-Pilot Drawer */}
+      <CopilotDrawer
+        domain="solar_om"
+        title="AI Solar O&M Co-Pilot"
+        presetQuestions={[
+          "Explain critical anomalies & work orders",
+          "Why is annual degradation withheld (< 365 days)?",
+          "Summarize soiling status & maintenance priorities",
+        ]}
+        contextData={{
+          asset_id: solarSummary?.asset_id ?? selectedAsset,
+          total_intervals: solarSummary?.total_intervals,
+          forecast: {
+            total_forecast_energy_mwh: solarSummary?.forecast?.total_forecast_energy_mwh,
+            peak_forecast_power_mw: solarSummary?.forecast?.peak_forecast_power_mw,
+          },
+          soiling: solarSummary?.soiling,
+          degradation: solarSummary?.degradation,
+          anomaly_summary: {
+            total_detected: solarSummary?.anomaly_summary?.total_detected,
+          },
+          maintenance: solarSummary?.maintenance,
+        }}
+      />
+
+      {/* KPI & Head-to-Head Model Benchmark Row */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
             <span>Plant 1 & 2 Peak AC Capacity</span>
@@ -239,9 +389,15 @@ export const SolarPvTab: React.FC<SolarPvTabProps> = ({
           </p>
         </div>
 
-        <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
+        <div
+          className={`rounded-xl p-4 border ${
+            selectedModel === "lightgbm"
+              ? "bg-slate-900 border-amber-500/60"
+              : "bg-slate-900/80 border-slate-800"
+          }`}
+        >
           <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-            <span>LightGBM Out-of-Sample Accuracy</span>
+            <span>LightGBM Out-of-Sample</span>
             <Activity className="w-4 h-4 text-emerald-400" />
           </div>
           <div className="text-xl font-bold text-slate-100 font-mono">
@@ -254,6 +410,31 @@ export const SolarPvTab: React.FC<SolarPvTabProps> = ({
             MAE: {Number(lgbMae).toFixed(1)} kW •{" "}
             <span className="text-emerald-400 font-semibold">
               +{Number(lgbImp).toFixed(1)}% vs Naive
+            </span>
+          </p>
+        </div>
+
+        <div
+          className={`rounded-xl p-4 border ${
+            selectedModel === "pytorch_lstm"
+              ? "bg-slate-900 border-amber-500/60"
+              : "bg-slate-900/80 border-slate-800"
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
+            <span>PyTorch LSTM Out-of-Sample</span>
+            <Cpu className="w-4 h-4 text-cyan-400" />
+          </div>
+          <div className="text-xl font-bold text-slate-100 font-mono">
+            nMAE: {Number(lstmNmae).toFixed(2)}%{" "}
+            <span className="text-xs font-normal text-emerald-400">
+              (R² {Number(lstmR2).toFixed(4)})
+            </span>
+          </div>
+          <p className="text-[11px] text-slate-400 mt-1">
+            MAE: {Number(lstmMae).toFixed(1)} kW •{" "}
+            <span className="text-emerald-400 font-semibold">
+              +{Number(lstmImp).toFixed(1)}% vs Naive
             </span>
           </p>
         </div>

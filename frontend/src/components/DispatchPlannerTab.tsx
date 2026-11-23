@@ -1,13 +1,4 @@
 import React, { useState } from "react";
-import {
-  Calendar,
-  Zap,
-  TrendingUp,
-  DollarSign,
-  Filter,
-  CheckCircle,
-  Clock,
-} from "lucide-react";
 import { DispatchPlanResponse } from "../types";
 
 interface DispatchPlannerTabProps {

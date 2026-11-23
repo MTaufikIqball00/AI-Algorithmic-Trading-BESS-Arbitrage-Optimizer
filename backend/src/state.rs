@@ -18,6 +18,7 @@ pub struct AppState {
     pub store: SqliteStore,
     pub ml_service_url: String,
     pub http_client: reqwest::Client,
+    pub ml_long_client: reqwest::Client,
 }
 
 impl AppState {
@@ -39,6 +40,10 @@ impl AppState {
             ml_service_url,
             http_client: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .unwrap_or_default(),
+            ml_long_client: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(180))
                 .build()
                 .unwrap_or_default(),
         }

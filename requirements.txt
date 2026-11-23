@@ -1,0 +1,28 @@
+# Python ML & Solar PV Microservice Dependencies
+# Synchronized with verified local environment (Python 3.10):
+#   fastapi==0.141.1, uvicorn==0.52.0, pydantic==2.13.4, pandas==2.3.3,
+#   numpy==1.26.4, scipy==1.15.3, scikit-learn==1.7.2, xgboost==3.2.0,
+#   lightgbm==4.6.0, torch==2.0.1 (CPU/CUDA), pytest==9.1.1, httpx==0.28.1,
+#   requests==2.34.2, joblib==1.5.3
+
+# Core API & Serving
+fastapi>=0.115.0,<=0.141.1
+uvicorn[standard]>=0.30.0,<=0.52.0
+pydantic>=2.8.0,<=2.13.4
+
+# Scientific Computing & Tabular Data
+numpy>=1.26.0,<2.0
+pandas>=2.2.0,<=2.3.3
+scipy>=1.13.0,<=1.15.3
+scikit-learn>=1.5.0,<=1.7.2
+joblib>=1.4.0,<=1.5.3
+
+# Forecasting & Deep Learning / Reinforcement Learning
+xgboost>=2.1.0,<=3.2.0
+lightgbm>=4.3.0,<=4.6.0
+torch>=2.0.1,<2.6.0
+
+# HTTP Clients (FastAPI TestClient & Optional OpenAI/Ollama Co-Pilot) & Testing
+httpx>=0.27.0,<=0.28.1
+requests>=2.31.0,<=2.34.2
+pytest>=8.0.0,<=9.1.1

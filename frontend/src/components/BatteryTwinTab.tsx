@@ -1,11 +1,8 @@
 import React, { useState } from "react";
 import {
-  Battery,
   Zap,
   Sliders,
-  ShieldCheck,
   RefreshCw,
-  AlertCircle,
   Save,
   Activity,
 } from "lucide-react";
