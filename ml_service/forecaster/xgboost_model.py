@@ -238,24 +238,68 @@ class PriceForecaster:
             else:
                 self.train(df_raw)
 
-        df_feat = engineer_features(df_raw)
-        latest_rows = df_feat.tail(horizon).copy()
-        
-        X = latest_rows[FEATURE_COLUMNS].ffill().fillna(0)
-        preds = self.model.predict(X)
+        if df_raw.empty or horizon <= 0:
+            return []
+
+        df_sorted = df_raw.copy()
+        df_sorted["dt"] = pd.to_datetime(df_sorted["timestamp"], utc=True, errors="coerce")
+        df_sorted = df_sorted.dropna(subset=["dt"]).sort_values("dt").reset_index(drop=True)
+        if df_sorted.empty:
+            return []
+
+        diffs = df_sorted["dt"].diff().dropna()
+        step_delta = diffs.median() if not diffs.empty and diffs.median() > pd.Timedelta(0) else pd.Timedelta(hours=1)
+        last_dt = df_sorted["dt"].iloc[-1]
+
+        price_history = pd.to_numeric(df_sorted["price_actual"], errors="coerce").ffill().fillna(50.0).tolist()
+        if "price_day_ahead" in df_sorted.columns:
+            da_history = pd.to_numeric(df_sorted["price_day_ahead"], errors="coerce").ffill().fillna(50.0).tolist()
+        else:
+            da_history = list(price_history)
+        if "system_load_mw" in df_sorted.columns:
+            load_history = pd.to_numeric(df_sorted["system_load_mw"], errors="coerce").ffill().fillna(25000.0).tolist()
+        else:
+            load_history = [25000.0] * len(price_history)
+        if "solar_gen_mw" in df_sorted.columns:
+            solar_history = pd.to_numeric(df_sorted["solar_gen_mw"], errors="coerce").ffill().fillna(0.0).tolist()
+        else:
+            solar_history = [0.0] * len(price_history)
+        if "temperature_c" in df_sorted.columns:
+            temp_history = pd.to_numeric(df_sorted["temperature_c"], errors="coerce").ffill().fillna(20.0).tolist()
+        else:
+            temp_history = [20.0] * len(price_history)
 
         results = []
         std = self.residual_std
-        for i, (_, row) in enumerate(latest_rows.iterrows()):
-            pred_val = float(preds[i])
+        for step in range(1, horizon + 1):
+            next_dt = last_dt + step * step_delta
+            feat_row, da_val, load_val, solar_val, temp_val = self._build_recursive_step_features(
+                next_dt=next_dt,
+                price_history=price_history,
+                da_history=da_history,
+                load_history=load_history,
+                solar_history=solar_history,
+                temp_history=temp_history,
+            )
+            X_step = pd.DataFrame([feat_row])[FEATURE_COLUMNS]
+            pred_val = float(self.model.predict(X_step)[0])
+
+            # Feed recursive prediction back into causal history for t+step+1
+            price_history.append(pred_val)
+            da_history.append(da_val)
+            load_history.append(load_val)
+            solar_history.append(solar_val)
+            temp_history.append(temp_val)
+
+            ts_str = next_dt.isoformat().replace("+00:00", "Z")
             results.append({
-                "timestamp": str(row['timestamp']),
+                "timestamp": ts_str,
                 "predicted_price": round(pred_val, 2),
                 "lower_bound_80": round(pred_val - 1.28 * std, 2),
                 "upper_bound_80": round(pred_val + 1.28 * std, 2),
                 "lower_bound_95": round(pred_val - 1.96 * std, 2),
                 "upper_bound_95": round(pred_val + 1.96 * std, 2),
-                "day_ahead_price": round(float(row.get('price_day_ahead', pred_val)), 2)
+                "day_ahead_price": round(da_val, 2)
             })
 
         return results
