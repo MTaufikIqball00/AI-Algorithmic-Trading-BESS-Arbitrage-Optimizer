@@ -53,6 +53,27 @@ impl MarketAdapter for PaperTradingAdapter {
         };
         let exec_price = ((current_market_price + slippage * 0.1) * 100.0).round() / 100.0;
 
+        if let Some(limit) = request.limit_price {
+            if !limit.is_finite() {
+                return Err("Invalid limit price: value must be finite.".to_string());
+            }
+            match request.side {
+                OrderSide::Charge if exec_price > limit + 1e-6 => {
+                    return Err(format!(
+                        "Limit price rejected (Charge): execution price ${:.2}/MWh exceeds buy limit ${:.2}/MWh.",
+                        exec_price, limit
+                    ));
+                }
+                OrderSide::Discharge if exec_price < limit - 1e-6 => {
+                    return Err(format!(
+                        "Limit price rejected (Discharge): execution price ${:.2}/MWh is below sell limit ${:.2}/MWh.",
+                        exec_price, limit
+                    ));
+                }
+                _ => {}
+            }
+        }
+
         Ok(PaperOrder {
             order_id,
             timestamp: Utc::now().to_rfc3339(),
