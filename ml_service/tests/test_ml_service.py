@@ -188,3 +188,24 @@ def test_fastapi_rl_and_copilot_endpoints(monkeypatch, tmp_path):
         assert llm_res["provider"] == "llm_openai_compatible"
         assert llm_res["model"] == "qwen2.5:7b"
         assert llm_res["read_only_enforced"] is True
+
+
+def test_recursive_multistep_forecast_future_timestamps_and_lag_updates(sample_market_df, tmp_path):
+    fc = PriceForecaster(model_dir=str(tmp_path))
+    fc.train(sample_market_df)
+    preds = fc.predict(sample_market_df, horizon=24)
+
+    assert len(preds) == 24
+    last_observed = pd.to_datetime(sample_market_df["timestamp"].max(), utc=True)
+
+    for idx, item in enumerate(preds):
+        assert item["step_ahead"] == idx + 1
+        pred_ts = pd.to_datetime(item["timestamp"], utc=True)
+        expected_ts = last_observed + pd.Timedelta(hours=idx + 1)
+        assert pred_ts > last_observed
+        assert pred_ts == expected_ts
+        assert item["lower_bound_80"] <= item["predicted_price"] <= item["upper_bound_80"]
+
+    width_step_1 = preds[0]["upper_bound_80"] - preds[0]["lower_bound_80"]
+    width_step_24 = preds[-1]["upper_bound_80"] - preds[-1]["lower_bound_80"]
+    assert width_step_24 > width_step_1
