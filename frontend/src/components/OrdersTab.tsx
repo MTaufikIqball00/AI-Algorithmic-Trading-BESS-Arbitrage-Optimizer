@@ -20,7 +20,7 @@ interface OrdersTabProps {
     side: "Charge" | "Discharge" | "Idle";
     power_mw: number;
     limit_price?: number;
-  }) => Promise<void>;
+  }) => Promise<PaperOrder | undefined>;
   onToggleKillSwitch: (active: boolean) => void;
 }
 
@@ -59,7 +59,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     setSubmitting(true);
     setSubmitFeedback(null);
     try {
-      await onSubmitOrder({
+      const filledOrder = await onSubmitOrder({
         asset_id: config?.asset_id ?? "BESS_CAISO_1",
         side,
         power_mw: powerMw,
@@ -67,12 +67,14 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
       });
       setSubmitFeedback({
         success: true,
-        message: `Paper order for ${powerMw} MW (${side}) filled successfully!`,
+        message: filledOrder
+          ? `Order ${filledOrder.order_id}: ${filledOrder.filled_power_mw.toFixed(2)} MW (${side}) filled at $${filledOrder.execution_price.toFixed(2)}/MWh.`
+          : `Paper order for ${powerMw} MW (${side}) filled successfully!`,
       });
     } catch (err: any) {
       setSubmitFeedback({
         success: false,
-        message: err.message,
+        message: err?.message || "Order rejected by Risk Manager or Paper Adapter.",
       });
     } finally {
       setSubmitting(false);
