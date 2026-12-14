@@ -295,16 +295,24 @@ export const fallbackService = {
     return { ...currentConfig };
   },
 
-  updateBessConfig(cfg: BatteryConfig): { status: string; message: string } {
+  updateBessConfig(cfg: BatteryConfig): { status: string; message: string; clamped_soc?: number } {
     currentConfig = { ...cfg };
+    currentTelemetry = {
+      ...currentTelemetry,
+      soc: Math.min(cfg.soc_max, Math.max(cfg.soc_min, currentTelemetry.soc)),
+    };
     auditLogs.unshift({
       id: `AUD-${Date.now().toString().slice(-4)}`,
       timestamp: new Date().toISOString(),
       event_type: "CONFIG_UPDATE",
       severity: "INFO",
-      details: `Updated BESS config: ${cfg.capacity_mwh} MWh / ${cfg.power_mw} MW.`,
+      details: `Updated BESS config: ${cfg.capacity_mwh} MWh / ${cfg.power_mw} MW (SoC ${(currentTelemetry.soc * 100).toFixed(1)}%).`,
     });
-    return { status: "success", message: "Battery configuration updated." };
+    return {
+      status: "success",
+      message: "Battery configuration updated.",
+      clamped_soc: Number(currentTelemetry.soc.toFixed(4)),
+    };
   },
 
   getBessTelemetry(): BatteryState {
@@ -779,30 +787,106 @@ export const fallbackService = {
     side: "Charge" | "Discharge" | "Idle";
     power_mw: number;
     limit_price?: number;
-  }): { status: string; risk_passed: boolean; order?: PaperOrder } {
-    const rejected =
-      killSwitchActive || order.power_mw > currentConfig.power_mw;
+  }): { status: string; risk_passed: boolean; resulting_soc?: number; order?: PaperOrder } {
+    if (killSwitchActive) {
+      throw new Error("API Error (422): Emergency Kill-Switch is ACTIVE. All trading orders rejected.");
+    }
+    if (order.power_mw <= 0) {
+      throw new Error("API Error (422): Order power must be greater than 0 MW.");
+    }
+    if (order.power_mw > currentConfig.power_mw + 1e-3) {
+      throw new Error(
+        `API Error (422): Requested power ${order.power_mw.toFixed(1)} MW exceeds inverter rating (${currentConfig.power_mw.toFixed(1)} MW).`
+      );
+    }
+
+    const basePrice =
+      marketDataset[marketDataset.length - 1]?.price_actual ?? 48.5;
+    const slippage =
+      order.side === "Charge" ? 0.15 : order.side === "Discharge" ? -0.15 : 0.0;
+    const execPrice = Math.round((basePrice + slippage * 0.1) * 100) / 100;
+
+    if (typeof order.limit_price === "number" && Number.isFinite(order.limit_price)) {
+      if (order.side === "Charge" && execPrice > order.limit_price + 1e-6) {
+        throw new Error(
+          `API Error (400): Limit price rejected (Charge): execution price $${execPrice.toFixed(2)}/MWh exceeds buy limit $${order.limit_price.toFixed(2)}/MWh.`
+        );
+      }
+      if (order.side === "Discharge" && execPrice < order.limit_price - 1e-6) {
+        throw new Error(
+          `API Error (400): Limit price rejected (Discharge): execution price $${execPrice.toFixed(2)}/MWh is below sell limit $${order.limit_price.toFixed(2)}/MWh.`
+        );
+      }
+    }
+
+    const cap = Math.max(1, currentConfig.capacity_mwh);
+    const maxChgMw =
+      (Math.max(0, currentConfig.soc_max - currentTelemetry.soc) * cap) /
+      Math.max(0.01, currentConfig.eta_charge);
+    const maxDisMw =
+      Math.max(0, currentTelemetry.soc - currentConfig.soc_min) *
+      cap *
+      currentConfig.eta_discharge;
+
+    if (order.side === "Charge" && order.power_mw > maxChgMw + 1e-3) {
+      throw new Error(
+        `API Error (422): Requested charge ${order.power_mw.toFixed(2)} MW exceeds available SoC headroom (${maxChgMw.toFixed(2)} MW max at ${(currentTelemetry.soc * 100).toFixed(1)}% SoC).`
+      );
+    }
+    if (order.side === "Discharge" && order.power_mw > maxDisMw + 1e-3) {
+      throw new Error(
+        `API Error (422): Requested discharge ${order.power_mw.toFixed(2)} MW exceeds available SoC headroom (${maxDisMw.toFixed(2)} MW max at ${(currentTelemetry.soc * 100).toFixed(1)}% SoC).`
+      );
+    }
+
+    let filledPower = Math.min(order.power_mw, currentConfig.power_mw);
+    if (order.side === "Charge") {
+      filledPower = Math.min(filledPower, maxChgMw);
+      const nextSoc = Math.min(
+        currentConfig.soc_max,
+        currentTelemetry.soc + (filledPower * currentConfig.eta_charge) / cap
+      );
+      currentTelemetry = {
+        ...currentTelemetry,
+        soc: Number(nextSoc.toFixed(4)),
+        active_power_mw: -Number(filledPower.toFixed(2)),
+        total_throughput_mwh: Number((currentTelemetry.total_throughput_mwh + filledPower).toFixed(2)),
+      };
+    } else if (order.side === "Discharge") {
+      filledPower = Math.min(filledPower, maxDisMw);
+      const nextSoc = Math.max(
+        currentConfig.soc_min,
+        currentTelemetry.soc - filledPower / (cap * Math.max(0.01, currentConfig.eta_discharge))
+      );
+      currentTelemetry = {
+        ...currentTelemetry,
+        soc: Number(nextSoc.toFixed(4)),
+        active_power_mw: Number(filledPower.toFixed(2)),
+        total_throughput_mwh: Number((currentTelemetry.total_throughput_mwh + filledPower).toFixed(2)),
+      };
+    } else {
+      filledPower = 0;
+    }
+    filledPower = Math.round(filledPower * 100) / 100;
+
     const newOrder: PaperOrder = {
       order_id: `ORD-${Math.floor(100000 + Math.random() * 900000)}`,
       timestamp: new Date().toISOString(),
       asset_id: order.asset_id,
       side: order.side,
       requested_power_mw: order.power_mw,
-      filled_power_mw: rejected ? 0 : order.power_mw,
+      filled_power_mw: filledPower,
       limit_price: order.limit_price ?? null,
-      execution_price: 48.5,
-      status: rejected ? "Rejected" : "Filled",
+      execution_price: execPrice,
+      status: "Filled",
       latency_ms: 3,
-      notes: rejected
-        ? killSwitchActive
-          ? "Blocked by active emergency kill-switch"
-          : "Exceeds inverter power rating"
-        : "Executed via deterministic risk engine",
+      notes: "Paper execution synchronized with cloud digital twin",
     };
     paperOrders.unshift(newOrder);
     return {
-      status: rejected ? "rejected" : "filled",
-      risk_passed: !rejected,
+      status: "success",
+      risk_passed: true,
+      resulting_soc: currentTelemetry.soc,
       order: newOrder,
     };
   },
