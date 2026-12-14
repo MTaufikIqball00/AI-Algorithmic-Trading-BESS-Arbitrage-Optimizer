@@ -119,6 +119,8 @@ pub async fn train_rl(
                 battery_config: Some(cfg.clone()),
                 buy_threshold_pct: Some(25.0),
                 sell_threshold_pct: Some(75.0),
+                min_profit_spread: None,
+                include_live_ppo: None,
             };
             if let Ok(bt) = BacktestEngine::run(&bt_req, &dataset) {
                 let net_pnl = bt.metrics.net_profit;
