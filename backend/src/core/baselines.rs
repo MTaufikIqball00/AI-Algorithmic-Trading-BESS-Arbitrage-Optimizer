@@ -1,4 +1,20 @@
+use crate::models::battery::BatteryConfig;
 use crate::models::market::MarketPoint;
+
+/// Minimum price spread ($/MWh) needed to break even after round-trip losses,
+/// cell degradation throughput cost, and exchange transaction fees.
+pub fn compute_breakeven_spread(config: &BatteryConfig, reference_buy_price: f64) -> f64 {
+    let eta_rt = (config.eta_charge * config.eta_discharge).clamp(0.01, 1.0);
+    let deg_rate = if config.cycle_life_nominal > 0.0 {
+        config.cell_replacement_cost_per_mwh / (2.0 * config.cycle_life_nominal)
+    } else {
+        0.0
+    };
+    let marginal_cycle_cost =
+        ((1.0 + eta_rt) * (deg_rate + config.transaction_fee_per_mwh)) / eta_rt;
+    let conversion_loss_carry = reference_buy_price.max(0.0) * (1.0 / eta_rt - 1.0);
+    marginal_cycle_cost + conversion_loss_carry
+}
 
 pub struct ThresholdHeuristic {
     pub buy_pct: f64,
