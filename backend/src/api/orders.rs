@@ -117,11 +117,26 @@ pub async fn submit_order(
             Json(json!({
                 "status": "success",
                 "risk_passed": true,
+                "resulting_soc": (step_res.new_soc * 10000.0).round() / 10000.0,
                 "order": order
             }))
             .into_response()
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+        Err(e) => {
+            let audit = AuditEvent {
+                id: Uuid::new_v4().to_string(),
+                timestamp: Utc::now().to_rfc3339(),
+                event_type: "ORDER_EXECUTION_REJECTED".to_string(),
+                severity: "WARN".to_string(),
+                details: format!(
+                    "Order for {:.1} MW ({:?}) rejected at execution: {}",
+                    request.power_mw, request.side, e
+                ),
+            };
+            let _ = state.store.log_audit(&audit).await;
+
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response()
+        }
     }
 }
 
