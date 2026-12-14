@@ -1,4 +1,4 @@
-use crate::core::baselines::ThresholdHeuristic;
+use crate::core::baselines::{compute_breakeven_spread, ThresholdHeuristic};
 use crate::core::battery_twin::BatteryDigitalTwin;
 use crate::models::battery::BatteryConfig;
 use crate::models::market::MarketPoint;
@@ -43,6 +43,7 @@ impl BacktestEngine {
             request.initial_soc,
             request.buy_threshold_pct.unwrap_or(25.0),
             request.sell_threshold_pct.unwrap_or(75.0),
+            request.min_profit_spread,
         );
 
         // 2. Run fair baselines on the EXACT SAME slice
@@ -53,6 +54,7 @@ impl BacktestEngine {
             request.initial_soc,
             25.0,
             75.0,
+            request.min_profit_spread,
         );
 
         let (threshold_metrics, _) = Self::simulate_strategy(
@@ -62,6 +64,7 @@ impl BacktestEngine {
             request.initial_soc,
             25.0,
             75.0,
+            request.min_profit_spread,
         );
 
         let (forecast_metrics, _) = Self::simulate_strategy(
@@ -71,6 +74,7 @@ impl BacktestEngine {
             request.initial_soc,
             30.0,
             70.0,
+            request.min_profit_spread,
         );
 
         Ok(BacktestResponse {
@@ -88,9 +92,10 @@ impl BacktestEngine {
         initial_soc: f64,
         buy_pct: f64,
         sell_pct: f64,
+        min_profit_spread: Option<f64>,
     ) -> (BacktestMetrics, Vec<EquityPoint>) {
         let mut twin = BatteryDigitalTwin::new(config.clone(), initial_soc);
-        let heuristic = ThresholdHeuristic::new(buy_pct, sell_pct);
+        let heuristic = ThresholdHeuristic::with_min_spread(buy_pct, sell_pct, min_profit_spread);
 
         let mut equity_curve = Vec::with_capacity(slice.len());
         let mut cumulative_pnl = 0.0;
@@ -116,17 +121,51 @@ impl BacktestEngine {
         for (i, point) in slice.iter().enumerate() {
             let requested_power = match strategy_type {
                 StrategyType::Idle => 0.0,
-                StrategyType::ThresholdHeuristic => heuristic.decide(i, slice, config.power_mw),
+                StrategyType::ThresholdHeuristic => heuristic.decide_with_config(i, slice, config),
                 StrategyType::ForecastHeuristic => {
-                    // Uses Day-Ahead forecast cleared day prior:
-                    // If day ahead price is in top quartile of the day, discharge; if bottom quartile, charge
+                    // Uses causal Day-Ahead cleared prices gated by economic breakeven spread:
+                    let window_start = i.saturating_sub(168);
+                    let mut da_vals: Vec<f64> = slice[window_start..=i]
+                        .iter()
+                        .map(|p| p.price_day_ahead)
+                        .collect();
+                    da_vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                     let da_p = point.price_day_ahead;
-                    if da_p < 40.0 {
-                        -config.power_mw
-                    } else if da_p > 90.0 {
-                        config.power_mw
+
+                    if da_vals.len() < 12 {
+                        let min_da = *da_vals.first().unwrap_or(&da_p);
+                        let max_da = *da_vals.last().unwrap_or(&da_p);
+                        let required_spread = min_profit_spread
+                            .unwrap_or_else(|| compute_breakeven_spread(config, min_da.max(0.0)))
+                            .max(0.0);
+                        if (max_da - min_da) < required_spread {
+                            0.0
+                        } else if da_p < 40.0 {
+                            -config.power_mw
+                        } else if da_p > 90.0 {
+                            config.power_mw
+                        } else {
+                            0.0
+                        }
                     } else {
-                        0.0
+                        let n = da_vals.len();
+                        let low_idx = ((0.25 * (n - 1) as f64).round() as usize).min(n - 1);
+                        let high_idx = ((0.75 * (n - 1) as f64).round() as usize).min(n - 1);
+                        let da_low = da_vals[low_idx];
+                        let da_high = da_vals[high_idx];
+                        let required_spread = min_profit_spread
+                            .unwrap_or_else(|| compute_breakeven_spread(config, da_low.max(0.0)))
+                            .max(0.0);
+
+                        if (da_high - da_low) < required_spread {
+                            0.0
+                        } else if da_p <= da_low {
+                            -config.power_mw
+                        } else if da_p >= da_high {
+                            config.power_mw
+                        } else {
+                            0.0
+                        }
                     }
                 }
                 StrategyType::PpoRl => {
@@ -287,6 +326,7 @@ impl BacktestEngine {
                 0.50,
                 25.0,
                 75.0,
+                None,
             );
 
             results.push(SensitivityParameterResult {
