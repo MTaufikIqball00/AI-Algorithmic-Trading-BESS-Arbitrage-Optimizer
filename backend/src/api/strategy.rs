@@ -1,5 +1,5 @@
 use crate::core::backtester::BacktestEngine;
-use crate::models::strategy::BacktestRequest;
+use crate::models::strategy::{BacktestRequest, StrategyType};
 use crate::state::AppState;
 use axum::{
     extract::{Query, State},
@@ -14,9 +14,51 @@ pub async fn run_backtest(
     State(state): State<AppState>,
     Json(request): Json<BacktestRequest>,
 ) -> impl IntoResponse {
-    let dataset = state.dataset.read().await;
-    match BacktestEngine::run(&request, &dataset) {
-        Ok(response) => {
+    let cfg = state.battery_config.read().await.clone();
+    let mut effective_req = request.clone();
+    if effective_req.battery_config.is_none() {
+        effective_req.battery_config = Some(cfg.clone());
+    }
+
+    let want_ppo_row =
+        request.include_live_ppo.unwrap_or(false) || request.strategy == StrategyType::PpoRl;
+
+    let (bt_result, eval_hours, rust_ppo_fallback) = {
+        let dataset = state.dataset.read().await;
+        let start_idx = effective_req.start_index.min(dataset.len().saturating_sub(1));
+        let end_idx = effective_req
+            .end_index
+            .unwrap_or(dataset.len())
+            .min(dataset.len());
+        let hours = end_idx.saturating_sub(start_idx).max(24);
+
+        let fallback = if want_ppo_row && !dataset.is_empty() && start_idx < end_idx {
+            let mut ppo_req = effective_req.clone();
+            ppo_req.strategy = StrategyType::PpoRl;
+            BacktestEngine::run(&ppo_req, &dataset).ok().map(|r| {
+                let mut m = r.metrics;
+                m.strategy_name = "PyTorch PPO Policy (Rust Fallback)".to_string();
+                m
+            })
+        } else {
+            None
+        };
+
+        (BacktestEngine::run(&effective_req, &dataset), hours, fallback)
+    };
+
+    match bt_result {
+        Ok(mut response) => {
+            if want_ppo_row {
+                let eval_days = (eval_hours / 24).max(1);
+                if let Some(live_ppo) =
+                    crate::api::rl::fetch_live_ppo_evaluation(&state, eval_days, &cfg).await
+                {
+                    response.baseline_comparisons.push(live_ppo);
+                } else if let Some(fb) = rust_ppo_fallback {
+                    response.baseline_comparisons.push(fb);
+                }
+            }
             // Save run record to SQLite store
             let _ = state.store.save_backtest(&response).await;
             Json(response).into_response()
