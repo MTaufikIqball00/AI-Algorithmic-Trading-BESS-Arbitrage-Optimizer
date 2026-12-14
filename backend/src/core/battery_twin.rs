@@ -17,6 +17,7 @@ pub struct StepExecutionResult {
 pub struct BatteryDigitalTwin {
     pub config: BatteryConfig,
     pub soc: f64,
+    pub last_active_power_mw: f64,
     pub total_throughput_mwh: f64,
     pub cumulative_degradation_cost: f64,
     pub total_discharged_mwh: f64,
@@ -30,6 +31,7 @@ impl BatteryDigitalTwin {
         Self {
             config,
             soc: clamped_soc,
+            last_active_power_mw: 0.0,
             total_throughput_mwh: 0.0,
             cumulative_degradation_cost: 0.0,
             total_discharged_mwh: 0.0,
@@ -47,7 +49,7 @@ impl BatteryDigitalTwin {
 
         BatteryState {
             soc: self.soc,
-            active_power_mw: 0.0,
+            active_power_mw: (self.last_active_power_mw * 100.0).round() / 100.0,
             temperature_c: 25.0,
             state_of_health_pct: (soh * 100.0).round() / 100.0,
             total_throughput_mwh: (self.total_throughput_mwh * 100.0).round() / 100.0,
@@ -128,6 +130,7 @@ impl BatteryDigitalTwin {
 
         self.total_throughput_mwh += throughput;
         self.cumulative_degradation_cost += degradation_cost;
+        self.last_active_power_mw = actual_power_mw;
 
         StepExecutionResult {
             actual_power_mw,
