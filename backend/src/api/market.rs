@@ -174,20 +174,25 @@ fn resolve_repo_datasets_dir() -> std::path::PathBuf {
     cwd_datasets.to_path_buf()
 }
 
+pub fn resolve_active_dataset_path_in_dir(dir: &std::path::Path) -> String {
+    let active = dir.join("active_market_dataset.csv");
+    if active.exists() {
+        if let Ok(canon) = std::fs::canonicalize(&active) {
+            return canon.to_string_lossy().to_string();
+        }
+        return active.to_string_lossy().to_string();
+    }
+    let benchmark = dir.join("caiso_hourly_benchmark_2024.csv");
+    if benchmark.exists() {
+        if let Ok(canon) = std::fs::canonicalize(&benchmark) {
+            return canon.to_string_lossy().to_string();
+        }
+        return benchmark.to_string_lossy().to_string();
+    }
+    "data/datasets/caiso_hourly_benchmark_2024.csv".to_string()
+}
+
 pub fn get_active_dataset_path() -> String {
-    let p1 = std::path::Path::new("data/datasets/active_market_dataset.csv");
-    if p1.exists() {
-        if let Ok(canon) = std::fs::canonicalize(p1) {
-            return canon.to_string_lossy().to_string();
-        }
-        return p1.to_string_lossy().to_string();
-    }
-    let p2 = std::path::Path::new("../data/datasets/active_market_dataset.csv");
-    if p2.exists() {
-        if let Ok(canon) = std::fs::canonicalize(p2) {
-            return canon.to_string_lossy().to_string();
-        }
-        return p2.to_string_lossy().to_string();
-    }
-    "data/datasets/active_market_dataset.csv".to_string()
+    let dir = resolve_repo_datasets_dir();
+    resolve_active_dataset_path_in_dir(&dir)
 }
