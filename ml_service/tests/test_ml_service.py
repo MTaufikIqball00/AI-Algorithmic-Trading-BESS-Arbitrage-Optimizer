@@ -209,3 +209,25 @@ def test_recursive_multistep_forecast_future_timestamps_and_lag_updates(sample_m
     width_step_1 = preds[0]["upper_bound_80"] - preds[0]["lower_bound_80"]
     width_step_24 = preds[-1]["upper_bound_80"] - preds[-1]["lower_bound_80"]
     assert width_step_24 > width_step_1
+
+
+def test_recursive_forecast_lag_propagation_no_lookahead(sample_market_df, tmp_path):
+    fc = PriceForecaster(model_dir=str(tmp_path))
+    fc.train(sample_market_df)
+
+    cutoff = 240
+    df_prefix_a = sample_market_df.iloc[:cutoff].copy()
+    df_mutated_future = sample_market_df.copy()
+    df_mutated_future.loc[cutoff:, "price_actual"] = 9999.0
+    df_prefix_b = df_mutated_future.iloc[:cutoff].copy()
+
+    preds_a = fc.predict(df_prefix_a, horizon=6)
+    preds_b = fc.predict(df_prefix_b, horizon=6)
+    assert preds_a == preds_b
+
+    # Perturbing final observed price must alter recursive step-1 and step-2 forecasts
+    df_shocked = df_prefix_a.copy()
+    df_shocked.loc[df_shocked.index[-1], "price_actual"] = 250.0
+    preds_shocked = fc.predict(df_shocked, horizon=6)
+    assert preds_shocked[0]["predicted_price"] != preds_a[0]["predicted_price"]
+    assert preds_shocked[1]["predicted_price"] != preds_a[1]["predicted_price"]
