@@ -130,7 +130,7 @@ impl RiskManager {
             }
         }
 
-        // 4. Check SoC Envelope
+        // 4. Check SoC Envelope & Energy Headroom
         match request.side {
             OrderSide::Charge => {
                 if current_soc >= config.soc_max - 0.01 {
@@ -139,6 +139,14 @@ impl RiskManager {
                         current_soc * 100.0,
                         config.soc_max * 100.0
                     ));
+                } else {
+                    let max_charge_mw = Self::max_charge_headroom_mw(config, current_soc, dt_hours);
+                    if request.power_mw > max_charge_mw + 1e-3 {
+                        reasons.push(format!(
+                            "Requested charge {:.2} MW exceeds available SoC headroom ({:.2} MW max for {:.1}h at {:.1}% SoC).",
+                            request.power_mw, max_charge_mw, dt_hours, current_soc * 100.0
+                        ));
+                    }
                 }
             }
             OrderSide::Discharge => {
@@ -148,6 +156,15 @@ impl RiskManager {
                         current_soc * 100.0,
                         config.soc_min * 100.0
                     ));
+                } else {
+                    let max_discharge_mw =
+                        Self::max_discharge_headroom_mw(config, current_soc, dt_hours);
+                    if request.power_mw > max_discharge_mw + 1e-3 {
+                        reasons.push(format!(
+                            "Requested discharge {:.2} MW exceeds available SoC headroom ({:.2} MW max for {:.1}h at {:.1}% SoC).",
+                            request.power_mw, max_discharge_mw, dt_hours, current_soc * 100.0
+                        ));
+                    }
                 }
             }
             OrderSide::Idle => {}
