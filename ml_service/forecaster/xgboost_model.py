@@ -4,10 +4,11 @@ prediction intervals, and persistence baseline comparison.
 """
 import os
 import json
+import math
 import numpy as np
 import pandas as pd
 import xgboost as xgb
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, Any, Tuple, List
 from .feature_engineering import engineer_features, FEATURE_COLUMNS
 
@@ -142,6 +143,76 @@ class PriceForecaster:
             json.dump(self.metadata, f, indent=2)
 
         return self.metadata
+
+    @staticmethod
+    def _build_recursive_step_features(
+        next_dt: pd.Timestamp,
+        price_history: List[float],
+        da_history: List[float],
+        load_history: List[float],
+        solar_history: List[float],
+        temp_history: List[float],
+    ) -> Tuple[Dict[str, float], float, float, float, float]:
+        """
+        Build a strictly causal 20-feature dictionary for a single future timestamp t+k
+        using only historical actuals and prior-step recursive predictions.
+        """
+        def lag(buf: List[float], k: int, fallback: float) -> float:
+            if not buf:
+                return fallback
+            return float(buf[-k]) if len(buf) >= k else float(buf[0])
+
+        p1 = lag(price_history, 1, 50.0)
+        p2 = lag(price_history, 2, p1)
+        p3 = lag(price_history, 3, p2)
+        p24 = lag(price_history, 24, p1)
+        p48 = lag(price_history, 48, p24)
+        p168 = lag(price_history, 168, p48)
+
+        win24 = np.array(price_history[-24:], dtype=float) if price_history else np.array([50.0])
+        win168 = np.array(price_history[-168:], dtype=float) if price_history else win24
+        roll_mean_24 = float(np.mean(win24))
+        roll_std_24 = float(np.std(win24, ddof=1)) if len(win24) >= 2 else 0.0
+        roll_min_24 = float(np.min(win24))
+        roll_max_24 = float(np.max(win24))
+        roll_mean_168 = float(np.mean(win168))
+
+        da_val = float(da_history[-24]) if len(da_history) >= 24 else p24
+        load_lag24 = float(load_history[-24]) if len(load_history) >= 24 else (
+            float(load_history[-1]) if load_history else 25000.0
+        )
+        solar_lag24 = float(solar_history[-24]) if len(solar_history) >= 24 else (
+            float(solar_history[-1]) if solar_history else 0.0
+        )
+        temp_val = float(temp_history[-24]) if len(temp_history) >= 24 else (
+            float(temp_history[-1]) if temp_history else 20.0
+        )
+
+        hour = int(next_dt.hour)
+        dow = int(next_dt.dayofweek)
+        feat_row = {
+            "price_lag_1": p1,
+            "price_lag_2": p2,
+            "price_lag_3": p3,
+            "price_lag_24": p24,
+            "price_lag_48": p48,
+            "price_lag_168": p168,
+            "price_roll_mean_24": roll_mean_24,
+            "price_roll_std_24": roll_std_24,
+            "price_roll_min_24": roll_min_24,
+            "price_roll_max_24": roll_max_24,
+            "price_roll_mean_168": roll_mean_168,
+            "price_day_ahead": da_val,
+            "system_load_mw_lag24": load_lag24,
+            "solar_gen_mw_lag24": solar_lag24,
+            "temperature_c": temp_val,
+            "hour_sin": math.sin(2.0 * math.pi * hour / 24.0),
+            "hour_cos": math.cos(2.0 * math.pi * hour / 24.0),
+            "dow_sin": math.sin(2.0 * math.pi * dow / 7.0),
+            "dow_cos": math.cos(2.0 * math.pi * dow / 7.0),
+            "is_weekend": 1.0 if dow >= 5 else 0.0,
+        }
+        return feat_row, da_val, load_lag24, solar_lag24, temp_val
 
     def predict(self, df_raw: pd.DataFrame, horizon: int = 24) -> List[Dict[str, Any]]:
         """
