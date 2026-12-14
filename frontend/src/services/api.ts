@@ -6,6 +6,7 @@ import {
   BatteryState,
   ForecastResponse,
   ForecastMetrics,
+  BacktestRequestPayload,
   BacktestResponse,
   SensitivityResponse,
   DispatchPlanResponse,
@@ -273,14 +274,7 @@ export const api = {
     ),
 
   // Strategy & Backtesting
-  runBacktest: (payload: {
-    strategy: "Idle" | "ThresholdHeuristic" | "ForecastHeuristic" | "PpoRl";
-    start_index: number;
-    end_index?: number;
-    initial_soc: number;
-    buy_threshold_pct?: number;
-    sell_threshold_pct?: number;
-  }) =>
+  runBacktest: (payload: BacktestRequestPayload) =>
     fetchJson<BacktestResponse>(
       `${API_BASE}/strategy/backtest`,
       {
