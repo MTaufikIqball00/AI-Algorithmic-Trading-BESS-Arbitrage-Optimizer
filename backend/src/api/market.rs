@@ -131,23 +131,47 @@ pub async fn import_market_csv(
     }
 
     let count = new_points.len();
+    let normalized_csv = match serialize_normalized_market_csv(&new_points) {
+        Ok(csv_text) => csv_text,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e })),
+            )
+                .into_response();
+        }
+    };
+
     {
         let mut ds = state.dataset.write().await;
         *ds = new_points;
     }
 
-    // Persist active dataset to disk so ML service (Python) trains and predicts on current imported data
-    let _ = tokio::fs::create_dir_all("data/datasets").await;
-    let _ = tokio::fs::write("data/datasets/active_market_dataset.csv", &payload.csv_content).await;
-    let _ = tokio::fs::create_dir_all("../data/datasets").await;
-    let _ = tokio::fs::write("../data/datasets/active_market_dataset.csv", &payload.csv_content).await;
+    // Persist normalized active dataset strictly inside the repository's data/datasets directory
+    let datasets_dir = resolve_repo_datasets_dir();
+    let _ = tokio::fs::create_dir_all(&datasets_dir).await;
+    let active_file = datasets_dir.join("active_market_dataset.csv");
+    let _ = tokio::fs::write(&active_file, normalized_csv.as_bytes()).await;
 
     Json(json!({
         "status": "success",
         "imported_records": count,
+        "dataset_path": active_file.to_string_lossy().to_string(),
         "message": format!("Successfully imported and verified {} market interval records", count)
     }))
     .into_response()
+}
+
+fn resolve_repo_datasets_dir() -> std::path::PathBuf {
+    let cwd_datasets = std::path::Path::new("data/datasets");
+    if cwd_datasets.exists() {
+        return cwd_datasets.to_path_buf();
+    }
+    // Only step up one directory when executing directly inside backend/
+    if std::path::Path::new("Cargo.toml").exists() && std::path::Path::new("../data/datasets").exists() {
+        return std::path::PathBuf::from("../data/datasets");
+    }
+    cwd_datasets.to_path_buf()
 }
 
 pub fn get_active_dataset_path() -> String {
