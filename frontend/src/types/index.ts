@@ -71,6 +71,7 @@ export interface BatteryState {
 }
 
 export interface ForecastItem {
+  step_ahead?: number;
   timestamp: string;
   predicted_price: number;
   lower_bound_80: number;
@@ -135,6 +136,17 @@ export interface BacktestMetrics {
   max_drawdown_pct: number;
   win_rate_pct: number;
   constraint_violations: number;
+}
+
+export interface BacktestRequestPayload {
+  strategy: "Idle" | "ThresholdHeuristic" | "ForecastHeuristic" | "PpoRl";
+  start_index: number;
+  end_index?: number;
+  initial_soc: number;
+  buy_threshold_pct?: number;
+  sell_threshold_pct?: number;
+  min_profit_spread?: number;
+  include_live_ppo?: boolean;
 }
 
 export interface BacktestResponse {
