@@ -31,38 +31,51 @@ async function fetchJson<T>(
   options?: RequestInit,
   fallbackFn?: () => T
 ): Promise<T> {
+  let response: Response;
   try {
-    const response = await fetch(url, {
+    response = await fetch(url, {
       ...options,
       headers: {
         "Content-Type": "application/json",
         ...options?.headers,
       },
     });
-
-    const contentType = response.headers.get("content-type") || "";
-    if (!response.ok || !contentType.includes("application/json")) {
-      if (fallbackFn) {
-        return fallbackFn();
-      }
-      let errorDetail = response.statusText;
-      try {
-        const errJson = await response.json();
-        errorDetail =
-          errJson.error || errJson.detail || JSON.stringify(errJson);
-      } catch {
-        // ignore
-      }
-      throw new Error(`API Error (${response.status}): ${errorDetail}`);
-    }
-
-    return await response.json();
-  } catch (err) {
+  } catch (networkErr) {
     if (fallbackFn) {
       return fallbackFn();
     }
-    throw err;
+    throw networkErr;
   }
+
+  const contentType = (response.headers.get("content-type") || "").toLowerCase();
+  const isJson = contentType.includes("application/json");
+
+  // On static hosts (Vercel SPA) or proxy outages returning HTML/non-JSON, invoke cloud fallback cleanly
+  if (!isJson) {
+    if (fallbackFn) {
+      return fallbackFn();
+    }
+    throw new Error(`API Error (${response.status}): Non-JSON response (${contentType || "unknown"})`);
+  }
+
+  // Active backend returned a structured JSON error (4xx/5xx): surface it directly instead of masking via fallback
+  if (!response.ok) {
+    let errorDetail = response.statusText || "Request rejected";
+    try {
+      const errJson = await response.json();
+      if (Array.isArray(errJson?.reasons) && errJson.reasons.length > 0) {
+        errorDetail = errJson.reasons.join("; ");
+      } else {
+        errorDetail =
+          errJson?.error || errJson?.detail || errJson?.message || JSON.stringify(errJson);
+      }
+    } catch {
+      // ignore malformed JSON body
+    }
+    throw new Error(`API Error (${response.status}): ${errorDetail}`);
+  }
+
+  return await response.json();
 }
 
 export const api = {
