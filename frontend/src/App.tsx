@@ -127,6 +127,7 @@ export function App() {
           initial_soc: 0.50,
           buy_threshold_pct: 25.0,
           sell_threshold_pct: 75.0,
+          include_live_ppo: true,
         })
         .then((bt) => setBacktestResult(bt))
         .catch(() => {});
@@ -200,8 +201,12 @@ export function App() {
   const handleUpdateConfig = async (newCfg: BatteryConfig) => {
     await api.updateBessConfig(newCfg);
     setConfig(newCfg);
-    const plan = await api.getDispatchPlan();
+    const [plan, tel] = await Promise.all([
+      api.getDispatchPlan(),
+      api.getBessTelemetry(),
+    ]);
     setDispatchPlan(plan);
+    setTelemetry(tel);
   };
 
   const handleResetTwin = async () => {
@@ -213,7 +218,8 @@ export function App() {
   const handleRunBacktest = async (
     strategy: "Idle" | "ThresholdHeuristic" | "ForecastHeuristic" | "PpoRl",
     startIdx: number,
-    endIdx?: number
+    endIdx?: number,
+    options?: { minProfitSpread?: number; includeLivePpo?: boolean }
   ) => {
     const res = await api.runBacktest({
       strategy,
@@ -222,6 +228,8 @@ export function App() {
       initial_soc: 0.50,
       buy_threshold_pct: 25.0,
       sell_threshold_pct: 75.0,
+      min_profit_spread: options?.minProfitSpread,
+      include_live_ppo: options?.includeLivePpo,
     });
     setBacktestResult(res);
   };
@@ -236,8 +244,8 @@ export function App() {
     side: "Charge" | "Discharge" | "Idle";
     power_mw: number;
     limit_price?: number;
-  }) => {
-    await api.submitOrder(order);
+  }): Promise<PaperOrder | undefined> => {
+    const resp = await api.submitOrder(order);
     const [ordResp, tel, auditResp] = await Promise.all([
       api.getOrders(),
       api.getBessTelemetry(),
@@ -246,6 +254,7 @@ export function App() {
     setOrders(ordResp.orders);
     setTelemetry(tel);
     setAuditLogs(auditResp.logs);
+    return resp.order;
   };
 
   return (
