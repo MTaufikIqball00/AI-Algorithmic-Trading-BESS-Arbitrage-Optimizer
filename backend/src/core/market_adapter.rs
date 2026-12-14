@@ -51,7 +51,7 @@ impl MarketAdapter for PaperTradingAdapter {
             OrderSide::Discharge => -0.15,
             OrderSide::Idle => 0.0,
         };
-        let exec_price = (current_market_price + slippage * 0.1).round() * 100.0 / 100.0;
+        let exec_price = ((current_market_price + slippage * 0.1) * 100.0).round() / 100.0;
 
         Ok(PaperOrder {
             order_id,
