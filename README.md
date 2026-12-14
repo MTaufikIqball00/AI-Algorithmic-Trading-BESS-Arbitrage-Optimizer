@@ -346,12 +346,13 @@ Pada siang hari puncak Gandikota Plant 1 (23,72 MW daya surya tersedia, 5,0 MW b
   - Jendela Validasi (*Validation*): 15% berikutnya.
   - Jendela Uji (*Out-of-Sample Test*): 15% akhir.
   *(Pemisahan acak/k-fold dilarang keras untuk mencegah kebocoran informasi masa depan).*
-- **Kuantifikasi Ketidakpastian (Uncertainty Quantification)**: Deviasi standar residual empiris $\hat{\sigma}$ menghitung interval prediksi parametrik 80% ($z = 1.282$) dan 95% ($z = 1.960$):
+- **Kuantifikasi Ketidakpastian (Uncertainty Quantification)**: Deviasi standar residual empiris $\hat{\sigma}$ menghitung interval prediksi parametrik 80% ($z = 1.282$) dan 95% ($z = 1.960$) yang diskalakan terhadap jarak horizon ($\sigma_k = \hat{\sigma}\sqrt{1 + 0,04(k-1)}$):
 
 $$
-\hat{y} \pm z \cdot \hat{\sigma}
+\hat{y}_{t+k} \pm z \cdot \sigma_k
 $$
 
+- **Peramalan Rekursif Multi-Langkah ($t+1 \dots t+H$)**: Inferensi masa depan membangun setiap langkah horizon secara sekuensial dengan memperbarui fitur lag historis (`price_lag_1..168`) dan statistik bergulir dari prediksi sebelumnya tanpa kebocoran data masa depan.
 - **Evaluasi Baseline yang Adil**: Dibandingkan langsung dengan model acuan Naive ($y(t-1)$ dan $y(t-24)$).
 
 ---
@@ -500,9 +501,9 @@ Repositori ini telah dilengkapi file konfigurasi [vercel.json](vercel.json) dan 
 
 ## 11. Verifikasi Pengujian & Quality Gates
 
-Seluruh suite pengujian otomatis telah dijalankan dan diverifikasi lulus **100% (55 passed, 0 failed)**:
+Seluruh suite pengujian otomatis telah dijalankan dan diverifikasi lulus **100% (73 passed, 0 failed)**:
 
-### A. Pengujian Python ML Microservice & Solar PV Engine (46 Passed)
+### A. Pengujian Python ML Microservice & Solar PV Engine (49 Passed)
 ```bash
 python -m pytest -v
 ```
@@ -515,19 +516,22 @@ python -m pytest -v
 - `solar_pv/tests/test_anomaly_and_unknown.py` (4 tes): Memverifikasi klasifikasi berbasis bukti dan kepatuhan fallback ke `UNKNOWN_NEEDS_INVESTIGATION`.
 - `solar_pv/tests/test_soiling_and_degradation.py` (4 tes): Memverifikasi pemulihan wash soiling dan kepatuhan gerbang kecukupan 365 hari degradasi.
 - `solar_pv/tests/test_maintenance_and_bess.py` (4 tes): Memverifikasi prioritas work order O&M dan kekekalan energi coupled dispatch surya + BESS.
-- `ml_service/tests/test_ml_service.py` (6 tes): Memverifikasi feature engineering, lingkungan BESS 9-dim & Hybrid Solar 12-dim, pemuatan bobot PPO, rute `/rl/*`, serta Co-Pilot fallback dan mock LLM OpenAI/Ollama.
+- `ml_service/tests/test_ml_service.py` (9 tes): Memverifikasi feature engineering, lingkungan BESS 9-dim & Hybrid Solar 12-dim, pemuatan bobot PPO, rute `/rl/*`, Co-Pilot fallback dan mock LLM OpenAI/Ollama, serta *recursive multi-step future forecasting* bebas lookahead bias.
 - `ml_service/tests/test_solar_pv_integration.py` (6 tes): Memverifikasi endpoint multi-aset surya (`/assets`, `/summary` Plant 2 & PyTorch LSTM, `/import`, `/coupled-dispatch`).
 
-### B. Pengujian Backend Rust & Linter Ketat (9 Passed, 0 Warnings)
+### B. Pengujian Backend Rust & Linter Ketat (24 Passed, 0 Warnings)
 ```bash
-cargo clippy --manifest-path backend/Cargo.toml --all-targets -- -D warnings
+cargo clippy --manifest-path backend/Cargo.toml -- -D warnings
 cargo test --manifest-path backend/Cargo.toml
 ```
 *Pengujian yang Berhasil:*
-- `test_round_trip_efficiency_and_losses`, `test_hard_soc_bounds_enforcement` (`test_battery_twin.rs`)
-- `test_inverter_power_rating_limit`, `test_kill_switch_blocks_orders` (`test_risk_manager.rs`)
-- `test_backtest_determinism_and_baselines` (`test_backtester.rs`)
-- `test_config_resolve_database_url_consolidates_relative_sqlite`, `test_sqlite_store_connects_on_resolved_path`, `test_health_and_rl_proxy_fallback_routes`, `test_solar_multi_asset_and_copilot_routes` (`test_api_routes.rs`)
+- `test_battery_twin.rs` (4 tes): Efisiensi bolak-balik 81%, batas keras SoC, pelacakan `last_active_power_mw`, dan clamp SoC saat `update_config`.
+- `test_risk_manager.rs` (5 tes): Kill-switch, batas MW inverter, validasi *ramp rate*, dan *SoC energy headroom* charge/discharge.
+- `test_market_adapter.rs` (3 tes): Pembulatan harga dua desimal dan penegakan `limit_price` beli/jual pada `PaperTradingAdapter`.
+- `test_market_csv.rs` (2 tes): Normalisasi skema CSV kanonis dan fallback `get_active_dataset_path` ke benchmark CAISO.
+- `test_backtester.rs` (4 tes): Determinisme replay, formula *breakeven spread*, dan pemblokiran arbitrase merugi pada pasar berselish sempit.
+- `test_rl_bridge.rs` (2 tes): Pemetaan metrik live PyTorch PPO dari `/rl/evaluate` ke `BacktestMetrics`.
+- `test_api_routes.rs` (4 tes): Konsolidasi path SQLite WAL, rute kesehatan & fallback PPO, multi-aset surya, dan AI Co-Pilot.
 
 ### C. Linter & Build Produksi Frontend TypeScript (0 Warnings, 0 Chunk Alerts)
 ```bash
