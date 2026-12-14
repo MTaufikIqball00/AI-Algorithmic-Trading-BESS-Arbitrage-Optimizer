@@ -231,3 +231,30 @@ def test_recursive_forecast_lag_propagation_no_lookahead(sample_market_df, tmp_p
     preds_shocked = fc.predict(df_shocked, horizon=6)
     assert preds_shocked[0]["predicted_price"] != preds_a[0]["predicted_price"]
     assert preds_shocked[1]["predicted_price"] != preds_a[1]["predicted_price"]
+
+
+def test_fastapi_forecast_predict_recursive_horizon(monkeypatch, tmp_path, sample_market_df):
+    from fastapi.testclient import TestClient
+    import service as ml_svc
+
+    csv_path = tmp_path / "market_sample.csv"
+    sample_market_df.to_csv(csv_path, index=False)
+
+    isolated_fc = PriceForecaster(model_dir=str(tmp_path))
+    isolated_fc.train(sample_market_df)
+    monkeypatch.setattr(ml_svc, "forecaster", isolated_fc)
+
+    with TestClient(ml_svc.app) as client:
+        resp = client.post(
+            "/forecast/predict",
+            json={"dataset_path": str(csv_path), "horizon": 24},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["horizon_hours"] == 24
+        preds = body["predictions"]
+        assert len(preds) == 24
+        assert preds[0]["step_ahead"] == 1
+        assert preds[-1]["step_ahead"] == 24
+        last_dt = pd.to_datetime(sample_market_df["timestamp"].max(), utc=True)
+        assert pd.to_datetime(preds[0]["timestamp"], utc=True) > last_dt
