@@ -17,6 +17,10 @@ pub struct BacktestRequest {
     pub battery_config: Option<crate::models::battery::BatteryConfig>,
     pub buy_threshold_pct: Option<f64>,  // e.g. 25.0
     pub sell_threshold_pct: Option<f64>, // e.g. 75.0
+    #[serde(default)]
+    pub min_profit_spread: Option<f64>,
+    #[serde(default)]
+    pub include_live_ppo: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
