@@ -291,14 +291,16 @@ class PriceForecaster:
             solar_history.append(solar_val)
             temp_history.append(temp_val)
 
+            step_std = std * math.sqrt(1.0 + 0.04 * (step - 1))
             ts_str = next_dt.isoformat().replace("+00:00", "Z")
             results.append({
+                "step_ahead": step,
                 "timestamp": ts_str,
                 "predicted_price": round(pred_val, 2),
-                "lower_bound_80": round(pred_val - 1.28 * std, 2),
-                "upper_bound_80": round(pred_val + 1.28 * std, 2),
-                "lower_bound_95": round(pred_val - 1.96 * std, 2),
-                "upper_bound_95": round(pred_val + 1.96 * std, 2),
+                "lower_bound_80": round(pred_val - 1.28 * step_std, 2),
+                "upper_bound_80": round(pred_val + 1.28 * step_std, 2),
+                "lower_bound_95": round(pred_val - 1.96 * step_std, 2),
+                "upper_bound_95": round(pred_val + 1.96 * step_std, 2),
                 "day_ahead_price": round(da_val, 2)
             })
 
