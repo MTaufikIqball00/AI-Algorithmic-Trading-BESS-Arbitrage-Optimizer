@@ -1,5 +1,6 @@
 use crate::core::backtester::BacktestEngine;
-use crate::models::strategy::{BacktestRequest, StrategyType};
+use crate::models::battery::BatteryConfig;
+use crate::models::strategy::{BacktestMetrics, BacktestRequest, StrategyType};
 use crate::state::AppState;
 use axum::{extract::State, response::IntoResponse, Json};
 use serde::Deserialize;
@@ -347,4 +348,55 @@ pub async fn evaluate_rl(
         ]
     }))
     .into_response()
+}
+
+pub fn map_ppo_eval_to_backtest_metrics(
+    eval_json: &Value,
+    eval_hours: usize,
+    fallback_label: &str,
+) -> Option<BacktestMetrics> {
+    let baselines = eval_json.get("baselines")?.as_array()?;
+    let ppo_row = baselines.iter().find(|row| {
+        row.get("strategy")
+            .and_then(|s| s.as_str())
+            .map(|s| s.contains("PPO"))
+            .unwrap_or(false)
+    })?;
+
+    let weights = eval_json
+        .get("ppo_weights_loaded")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+
+    let strategy_name = match weights {
+        Some(w) => format!("Live PyTorch PPO Policy ({})", w),
+        None => fallback_label.to_string(),
+    };
+
+    let f = |key: &str| -> f64 { ppo_row.get(key).and_then(|v| v.as_f64()).unwrap_or(0.0) };
+    let throughput = f("throughput_mwh");
+    let steps = eval_json
+        .get("evaluation_hours")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+        .unwrap_or(eval_hours);
+
+    Some(BacktestMetrics {
+        strategy_name,
+        total_steps: steps,
+        gross_revenue: f("gross_revenue"),
+        charging_cost: f("charging_cost"),
+        degradation_cost: f("degradation_cost"),
+        transaction_fees: f("transaction_fees"),
+        net_profit: f("net_profit"),
+        total_discharged_mwh: (throughput * 0.5 * 100.0).round() / 100.0,
+        total_charged_mwh: (throughput * 0.5 * 100.0).round() / 100.0,
+        total_throughput_mwh: throughput,
+        equivalent_full_cycles: f("equivalent_full_cycles"),
+        sharpe_ratio: 0.0,
+        max_drawdown: 0.0,
+        max_drawdown_pct: 0.0,
+        win_rate_pct: 0.0,
+        constraint_violations: 0,
+    })
 }
