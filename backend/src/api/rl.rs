@@ -400,3 +400,33 @@ pub fn map_ppo_eval_to_backtest_metrics(
         constraint_violations: 0,
     })
 }
+
+pub async fn fetch_live_ppo_evaluation(
+    state: &AppState,
+    eval_days: usize,
+    cfg: &BatteryConfig,
+) -> Option<BacktestMetrics> {
+    let ml_url = format!("{}/rl/evaluate", state.ml_service_url);
+    let dataset_path = crate::api::market::get_active_dataset_path();
+    let clamped_days = eval_days.clamp(1, 365);
+    let body = json!({
+        "dataset_path": dataset_path,
+        "eval_days": clamped_days,
+        "hybrid_solar_mode": false,
+        "e_nom_mwh": cfg.capacity_mwh,
+        "p_max_mw": cfg.power_mw
+    });
+
+    if let Ok(resp) = state.ml_long_client.post(&ml_url).json(&body).send().await {
+        if resp.status().is_success() {
+            if let Ok(eval_json) = resp.json::<Value>().await {
+                return map_ppo_eval_to_backtest_metrics(
+                    &eval_json,
+                    clamped_days * 24,
+                    "Live PyTorch PPO Policy",
+                );
+            }
+        }
+    }
+    None
+}
