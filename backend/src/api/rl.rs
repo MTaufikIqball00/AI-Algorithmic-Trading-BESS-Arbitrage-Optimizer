@@ -307,6 +307,8 @@ pub async fn evaluate_rl(
             battery_config: Some(cfg.clone()),
             buy_threshold_pct: Some(25.0),
             sell_threshold_pct: Some(75.0),
+            min_profit_spread: None,
+            include_live_ppo: None,
         };
         match BacktestEngine::run(&bt_req, &dataset) {
             Ok(res) => json!({
