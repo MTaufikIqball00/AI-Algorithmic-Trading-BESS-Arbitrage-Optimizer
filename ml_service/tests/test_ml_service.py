@@ -11,9 +11,10 @@ from rl.ppo_agent import PPOAgent
 
 @pytest.fixture
 def sample_market_df():
-    # 300 hours of synthetic test data
+    # 300 hours of deterministic synthetic test data
+    rng = np.random.default_rng(42)
     dates = pd.date_range("2024-01-01", periods=300, freq="1h")
-    prices = 50.0 + 30.0 * np.sin(np.linspace(0, 20 * np.pi, 300)) + np.random.normal(0, 3, 300)
+    prices = 50.0 + 30.0 * np.sin(np.linspace(0, 20 * np.pi, 300)) + rng.normal(0, 3, 300)
     return pd.DataFrame({
         "timestamp": dates.strftime("%Y-%m-%dT%H:00:00Z"),
         "price_actual": prices,
@@ -225,12 +226,44 @@ def test_recursive_forecast_lag_propagation_no_lookahead(sample_market_df, tmp_p
     preds_b = fc.predict(df_prefix_b, horizon=6)
     assert preds_a == preds_b
 
-    # Perturbing final observed price must alter recursive step-1 and step-2 forecasts
+    # Spy on fc.model.predict to verify recursive lag updates step-by-step
+    captured_features = []
+    raw_preds = []
+    orig_predict = fc.model.predict
+
+    def spy_predict(X):
+        captured_features.append(X.iloc[0].to_dict())
+        out = orig_predict(X)
+        raw_preds.append(float(out[0]))
+        return out
+
+    fc.model.predict = spy_predict
+    fc.predict(df_prefix_a, horizon=6)
+
+    last_actual = float(df_prefix_a["price_actual"].iloc[-1])
+    assert captured_features[0]["price_lag_1"] == pytest.approx(last_actual)
+    assert captured_features[1]["price_lag_1"] == pytest.approx(raw_preds[0])
+    assert captured_features[1]["price_lag_2"] == pytest.approx(last_actual)
+    assert captured_features[2]["price_lag_1"] == pytest.approx(raw_preds[1])
+    assert captured_features[2]["price_lag_2"] == pytest.approx(raw_preds[0])
+
+    # Verify end-to-end shock propagation into steps 1 & 2 without tree-leaf saturation
+    class _LinearStub:
+        def predict(self, X):
+            row = X.iloc[0]
+            return np.array([
+                0.5 * float(row["price_lag_1"])
+                + 0.3 * float(row["price_lag_2"])
+                + 0.2 * float(row["price_roll_mean_24"])
+            ])
+
+    fc.model = _LinearStub()
+    preds_lin_a = fc.predict(df_prefix_a, horizon=6)
     df_shocked = df_prefix_a.copy()
     df_shocked.loc[df_shocked.index[-1], "price_actual"] = 250.0
     preds_shocked = fc.predict(df_shocked, horizon=6)
-    assert preds_shocked[0]["predicted_price"] != preds_a[0]["predicted_price"]
-    assert preds_shocked[1]["predicted_price"] != preds_a[1]["predicted_price"]
+    assert preds_shocked[0]["predicted_price"] > preds_lin_a[0]["predicted_price"]
+    assert preds_shocked[1]["predicted_price"] > preds_lin_a[1]["predicted_price"]
 
 
 def test_fastapi_forecast_predict_recursive_horizon(monkeypatch, tmp_path, sample_market_df):
