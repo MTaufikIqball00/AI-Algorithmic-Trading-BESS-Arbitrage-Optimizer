@@ -69,6 +69,20 @@ pub async fn get_market_points(
     Json(slice).into_response()
 }
 
+pub fn serialize_normalized_market_csv(points: &[MarketPoint]) -> Result<String, String> {
+    let mut wtr = csv::Writer::from_writer(Vec::new());
+    for pt in points {
+        wtr.serialize(pt)
+            .map_err(|e| format!("Failed to serialize normalized MarketPoint: {}", e))?;
+    }
+    wtr.flush()
+        .map_err(|e| format!("Failed to flush CSV writer: {}", e))?;
+    let bytes = wtr
+        .into_inner()
+        .map_err(|e| format!("Failed to finalize CSV buffer: {}", e))?;
+    String::from_utf8(bytes).map_err(|e| format!("Invalid UTF-8 in serialized CSV: {}", e))
+}
+
 #[derive(Deserialize)]
 pub struct ImportCsvRequest {
     pub csv_content: String,
