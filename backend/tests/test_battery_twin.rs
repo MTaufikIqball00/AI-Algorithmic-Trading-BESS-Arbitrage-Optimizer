@@ -74,3 +74,48 @@ fn test_hard_soc_bounds_enforcement() {
         twin.soc
     );
 }
+
+#[test]
+fn test_update_config_clamps_soc_bounds() {
+    let mut twin = BatteryDigitalTwin::new(BatteryConfig::default(), 0.90);
+    assert!((twin.soc - 0.90).abs() < 1e-6);
+
+    // Shrink upper bound below current SoC -> should clamp downward
+    let tight_upper = BatteryConfig {
+        soc_min: 0.10,
+        soc_max: 0.75,
+        ..Default::default()
+    };
+    twin.update_config(tight_upper);
+    assert!(
+        (twin.soc - 0.75).abs() < 1e-6,
+        "Expected SoC clamped to 0.75, got {}",
+        twin.soc
+    );
+
+    // Raise lower bound above current SoC -> should clamp upward
+    let tight_lower = BatteryConfig {
+        soc_min: 0.80,
+        soc_max: 0.95,
+        ..Default::default()
+    };
+    twin.update_config(tight_lower);
+    assert!(
+        (twin.soc - 0.80).abs() < 1e-6,
+        "Expected SoC clamped to 0.80, got {}",
+        twin.soc
+    );
+}
+
+#[test]
+fn test_step_updates_last_active_power_mw() {
+    let mut twin = BatteryDigitalTwin::new(BatteryConfig::default(), 0.50);
+    assert_eq!(twin.get_state().active_power_mw, 0.0);
+
+    twin.step(-30.0, 1.0, 20.0);
+    assert!(
+        (twin.get_state().active_power_mw - (-30.0)).abs() < 1e-4,
+        "Expected active_power_mw -30.0, got {}",
+        twin.get_state().active_power_mw
+    );
+}
