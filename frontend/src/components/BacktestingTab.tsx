@@ -20,7 +20,12 @@ import { BacktestResponse, SensitivityResponse } from "../types";
 interface BacktestingTabProps {
   backtestResult: BacktestResponse | null;
   sensitivity: SensitivityResponse | null;
-  onRunBacktest: (strategy: "Idle" | "ThresholdHeuristic" | "ForecastHeuristic" | "PpoRl", startIdx: number, endIdx?: number) => Promise<void>;
+  onRunBacktest: (
+    strategy: "Idle" | "ThresholdHeuristic" | "ForecastHeuristic" | "PpoRl",
+    startIdx: number,
+    endIdx?: number,
+    options?: { minProfitSpread?: number; includeLivePpo?: boolean }
+  ) => Promise<void>;
   onFetchSensitivity: (param: string) => Promise<void>;
 }
 
@@ -32,6 +37,8 @@ export const BacktestingTab: React.FC<BacktestingTabProps> = ({
 }) => {
   const [selectedStrategy, setSelectedStrategy] = useState<"Idle" | "ThresholdHeuristic" | "ForecastHeuristic" | "PpoRl">("ThresholdHeuristic");
   const [windowDays, setWindowDays] = useState<number>(30);
+  const [spreadGateMode, setSpreadGateMode] = useState<string>("auto");
+  const [includeLivePpo, setIncludeLivePpo] = useState<boolean>(true);
   const [isRunning, setIsRunning] = useState(false);
   const [sensitivityParam, setSensitivityParam] = useState("round_trip_efficiency");
 
@@ -39,7 +46,12 @@ export const BacktestingTab: React.FC<BacktestingTabProps> = ({
     setIsRunning(true);
     try {
       const hours = windowDays * 24;
-      await onRunBacktest(selectedStrategy, 0, hours);
+      const minProfitSpread =
+        spreadGateMode === "auto" ? undefined : Number(spreadGateMode);
+      await onRunBacktest(selectedStrategy, 0, hours, {
+        minProfitSpread,
+        includeLivePpo,
+      });
     } finally {
       setIsRunning(false);
     }
@@ -127,6 +139,33 @@ export const BacktestingTab: React.FC<BacktestingTabProps> = ({
             <option value={365}>Full Year (8,784 Hours)</option>
           </select>
         </div>
+
+        <div>
+          <label className="block text-slate-400 mb-1 font-medium">Breakeven Spread Gate</label>
+          <select
+            value={spreadGateMode}
+            onChange={(e) => setSpreadGateMode(e.target.value)}
+            className="p-2 bg-slate-950 border border-slate-800 rounded-lg text-slate-200 font-medium focus:outline-none focus:border-cyan-500"
+          >
+            <option value="auto">Auto Breakeven (η_rt + Deg + Fees)</option>
+            <option value="0">$0/MWh (Gate Disabled)</option>
+            <option value="15">$15/MWh Min Spread</option>
+            <option value="30">$30/MWh Min Spread</option>
+            <option value="50">$50/MWh Conservative</option>
+          </select>
+        </div>
+
+        <label className="flex items-center space-x-2 pt-4 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={includeLivePpo}
+            onChange={(e) => setIncludeLivePpo(e.target.checked)}
+            className="rounded border-slate-700 bg-slate-950 text-indigo-500 focus:ring-indigo-500"
+          />
+          <span className="text-slate-300 font-medium">
+            Bridge Live PyTorch PPO (<code className="text-indigo-300">/rl/evaluate</code>)
+          </span>
+        </label>
 
         <div className="ml-auto text-right text-slate-400">
           <span className="text-[11px] block">Dataset: CAISO SP-15 2024</span>
@@ -255,10 +294,20 @@ export const BacktestingTab: React.FC<BacktestingTabProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60 font-mono">
-              {backtestResult?.baseline_comparisons.map((b, idx) => (
-                <tr key={idx} className="hover:bg-slate-800/30">
-                  <td className="py-2.5 px-3 font-sans font-medium text-slate-300">
-                    {b.strategy_name}
+              {backtestResult?.baseline_comparisons.map((b, idx) => {
+                const isPpoRow = b.strategy_name.includes("PPO");
+                return (
+                <tr
+                  key={idx}
+                  className={isPpoRow ? "bg-indigo-950/20 hover:bg-indigo-950/30" : "hover:bg-slate-800/30"}
+                >
+                  <td className="py-2.5 px-3 font-sans font-medium text-slate-200 flex items-center space-x-2">
+                    <span>{b.strategy_name}</span>
+                    {isPpoRow && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-indigo-950 border border-indigo-700 text-indigo-300">
+                        {b.strategy_name.includes("Live PyTorch") ? "LIVE PPO" : "PPO POLICY"}
+                      </span>
+                    )}
                   </td>
                   <td className="py-2.5 px-3 text-right text-slate-200">
                     {b.total_throughput_mwh.toFixed(1)}
@@ -272,14 +321,15 @@ export const BacktestingTab: React.FC<BacktestingTabProps> = ({
                   <td className="py-2.5 px-3 text-right text-slate-400">
                     ${b.transaction_fees.toFixed(2)}
                   </td>
-                  <td className="py-2.5 px-3 text-right font-bold text-emerald-400">
+                  <td className={`py-2.5 px-3 text-right font-bold ${b.net_profit >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
                     ${b.net_profit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </td>
                   <td className="py-2.5 px-3 text-right text-emerald-400">
                     {b.constraint_violations}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
