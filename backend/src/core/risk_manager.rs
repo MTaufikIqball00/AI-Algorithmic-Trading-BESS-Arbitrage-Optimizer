@@ -75,6 +75,17 @@ impl RiskManager {
         config: &BatteryConfig,
         current_soc: f64,
     ) -> RiskCheckResult {
+        self.validate_order_with_interval(request, config, current_soc, 1.0, 0.0)
+    }
+
+    pub fn validate_order_with_interval(
+        &self,
+        request: &OrderSubmitRequest,
+        config: &BatteryConfig,
+        current_soc: f64,
+        dt_hours: f64,
+        current_active_power_mw: f64,
+    ) -> RiskCheckResult {
         let mut reasons = Vec::new();
 
         // 1. Check Kill-Switch
@@ -88,7 +99,7 @@ impl RiskManager {
         }
 
         // 2. Check Power Rating
-        if request.power_mw <= 0.0 {
+        if !request.power_mw.is_finite() || request.power_mw <= 0.0 {
             reasons.push("Order power must be greater than 0 MW.".to_string());
         }
 
@@ -99,7 +110,27 @@ impl RiskManager {
             ));
         }
 
-        // 3. Check SoC Envelope
+        // 3. Check Ramp Rate Limit across interval
+        let dt_minutes = (dt_hours * 60.0).max(1.0);
+        let signed_req_mw = match request.side {
+            OrderSide::Charge => -request.power_mw,
+            OrderSide::Discharge => request.power_mw,
+            OrderSide::Idle => 0.0,
+        };
+        if !config.ramp_rate_mw_per_min.is_finite() || config.ramp_rate_mw_per_min <= 0.0 {
+            reasons.push("Invalid battery configuration: ramp_rate_mw_per_min must be > 0.".to_string());
+        } else {
+            let max_ramp_mw = config.ramp_rate_mw_per_min * dt_minutes;
+            let delta_mw = (signed_req_mw - current_active_power_mw).abs();
+            if delta_mw > max_ramp_mw + 1e-3 {
+                reasons.push(format!(
+                    "Power transition Δ{:.1} MW (from {:.1} MW to {:.1} MW) exceeds ramp-rate limit of {:.1} MW over {:.0} min.",
+                    delta_mw, current_active_power_mw, signed_req_mw, max_ramp_mw, dt_minutes
+                ));
+            }
+        }
+
+        // 4. Check SoC Envelope
         match request.side {
             OrderSide::Charge => {
                 if current_soc >= config.soc_max - 0.01 {
