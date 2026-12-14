@@ -28,15 +28,19 @@ pub async fn submit_order(
     Json(request): Json<OrderSubmitRequest>,
 ) -> impl IntoResponse {
     let config = state.battery_config.read().await.clone();
-    let current_soc = {
+    let (current_soc, current_active_power_mw) = {
         let twin = state.twin.lock().await;
-        twin.soc
+        (twin.soc, twin.last_active_power_mw)
     };
 
     // 1. Run Pre-Trade Risk Manager Validation
-    let risk_res = state
-        .risk_manager
-        .validate_order(&request, &config, current_soc);
+    let risk_res = state.risk_manager.validate_order_with_interval(
+        &request,
+        &config,
+        current_soc,
+        1.0,
+        current_active_power_mw,
+    );
 
     if !risk_res.passed {
         let audit = AuditEvent {
@@ -76,17 +80,25 @@ pub async fn submit_order(
         .execute_order(&request, latest_price, &config);
 
     match order_res {
-        Ok(order) => {
+        Ok(mut order) => {
             // Apply fill to Digital Twin state
             let req_power = match order.side {
-                OrderSide::Charge => -order.filled_power_mw,
-                OrderSide::Discharge => order.filled_power_mw,
+                OrderSide::Charge => -order.requested_power_mw,
+                OrderSide::Discharge => order.requested_power_mw,
                 OrderSide::Idle => 0.0,
             };
-            {
+            let step_res = {
                 let mut twin = state.twin.lock().await;
-                twin.step(req_power, 1.0, order.execution_price);
+                twin.step(req_power, 1.0, order.execution_price)
+            };
+            let actual_mag_mw = (step_res.actual_power_mw.abs() * 100.0).round() / 100.0;
+            if (actual_mag_mw - order.requested_power_mw).abs() > 1e-2 {
+                order.notes = format!(
+                    "{} (clamped from {:.2} MW to {:.2} MW by SoC/inverter physical limits)",
+                    order.notes, order.requested_power_mw, actual_mag_mw
+                );
             }
+            order.filled_power_mw = actual_mag_mw;
 
             // Save to DB and audit log
             let _ = state.store.save_order(&order).await;
