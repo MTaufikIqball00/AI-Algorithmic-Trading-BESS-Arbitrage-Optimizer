@@ -27,6 +27,48 @@ impl RiskManager {
         self.kill_switch_active.store(active, Ordering::SeqCst);
     }
 
+    pub fn max_charge_headroom_mw(
+        config: &BatteryConfig,
+        current_soc: f64,
+        dt_hours: f64,
+    ) -> f64 {
+        if config.eta_charge <= 0.0 || dt_hours <= 0.0 {
+            return 0.0;
+        }
+        ((config.soc_max - current_soc).max(0.0) * config.capacity_mwh)
+            / (config.eta_charge * dt_hours)
+    }
+
+    pub fn max_discharge_headroom_mw(
+        config: &BatteryConfig,
+        current_soc: f64,
+        dt_hours: f64,
+    ) -> f64 {
+        if dt_hours <= 0.0 {
+            return 0.0;
+        }
+        ((current_soc - config.soc_min).max(0.0) * config.capacity_mwh * config.eta_discharge)
+            / dt_hours
+    }
+
+    pub fn clamp_power_to_headroom(
+        request: &OrderSubmitRequest,
+        config: &BatteryConfig,
+        current_soc: f64,
+        dt_hours: f64,
+    ) -> f64 {
+        let base_power = request.power_mw.max(0.0).min(config.power_mw);
+        match request.side {
+            OrderSide::Charge => {
+                base_power.min(Self::max_charge_headroom_mw(config, current_soc, dt_hours))
+            }
+            OrderSide::Discharge => {
+                base_power.min(Self::max_discharge_headroom_mw(config, current_soc, dt_hours))
+            }
+            OrderSide::Idle => 0.0,
+        }
+    }
+
     pub fn validate_order(
         &self,
         request: &OrderSubmitRequest,
