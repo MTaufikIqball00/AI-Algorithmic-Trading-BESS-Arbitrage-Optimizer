@@ -6,6 +6,7 @@ import {
   BatteryState,
   ForecastResponse,
   ForecastMetrics,
+  BacktestRequestPayload,
   BacktestResponse,
   BacktestMetrics,
   EquityPoint,
@@ -608,12 +609,7 @@ export const fallbackService = {
     };
   },
 
-  runBacktest(payload: {
-    strategy: "Idle" | "ThresholdHeuristic" | "ForecastHeuristic" | "PpoRl";
-    start_index: number;
-    end_index?: number;
-    initial_soc: number;
-  }): BacktestResponse {
+  runBacktest(payload: BacktestRequestPayload): BacktestResponse {
     const start = Math.max(0, payload.start_index || 0);
     const end = Math.min(
       marketDataset.length,
@@ -621,8 +617,21 @@ export const fallbackService = {
     );
     const slice = marketDataset.slice(start, end);
 
+    const computeBreakevenSpread = (refBuyPrice: number): number => {
+      const etaRt = Math.min(1.0, Math.max(0.01, currentConfig.eta_charge * currentConfig.eta_discharge));
+      const degRate =
+        currentConfig.cycle_life_nominal > 0
+          ? currentConfig.cell_replacement_cost_per_mwh / (2.0 * currentConfig.cycle_life_nominal)
+          : 0.0;
+      return (
+        ((1.0 + etaRt) * (degRate + currentConfig.transaction_fee_per_mwh)) / etaRt +
+        Math.max(0.0, refBuyPrice) * (1.0 / etaRt - 1.0)
+      );
+    };
+
     const simulateOne = (
-      strat: "Idle" | "ThresholdHeuristic" | "ForecastHeuristic" | "PpoRl"
+      strat: "Idle" | "ThresholdHeuristic" | "ForecastHeuristic" | "PpoRl",
+      overrideLabel?: string
     ): { metrics: BacktestMetrics; curve: EquityPoint[] } => {
       let soc = payload.initial_soc ?? 0.5;
       const cap = currentConfig.capacity_mwh;
@@ -650,29 +659,66 @@ export const fallbackService = {
 
       slice.forEach((pt, idx) => {
         let pMw = 0;
-        if (strat !== "Idle") {
-          const buyLim = strat === "PpoRl" ? 18.0 : 12.0;
-          const sellLim = strat === "PpoRl" ? 82.0 : 92.0;
-          if (pt.price_actual <= buyLim && soc < currentConfig.soc_max - 0.04) {
+        if (strat === "ThresholdHeuristic" || strat === "ForecastHeuristic") {
+          const pastStart = Math.max(0, idx - 168);
+          const trailing = slice
+            .slice(pastStart, Math.max(pastStart + 1, idx))
+            .map((p) => (strat === "ForecastHeuristic" ? p.price_day_ahead : p.price_actual))
+            .sort((a, b) => a - b);
+          const buyPct = (payload.buy_threshold_pct ?? 25) / 100.0;
+          const sellPct = (payload.sell_threshold_pct ?? 75) / 100.0;
+          const lowVal =
+            trailing.length > 0
+              ? trailing[Math.round(buyPct * Math.max(0, trailing.length - 1))]
+              : 15.0;
+          const highVal =
+            trailing.length > 0
+              ? trailing[Math.round(sellPct * Math.max(0, trailing.length - 1))]
+              : 85.0;
+          const requiredSpread =
+            typeof payload.min_profit_spread === "number"
+              ? Math.max(0, payload.min_profit_spread)
+              : computeBreakevenSpread(lowVal);
+
+          const signalPrice =
+            strat === "ForecastHeuristic" ? pt.price_day_ahead : pt.price_actual;
+          if (highVal - lowVal >= requiredSpread && idx > 0) {
+            if (signalPrice <= lowVal && soc < currentConfig.soc_max - 0.02) {
+              const head = (currentConfig.soc_max - soc) * cap;
+              pMw = -Math.min(maxP, head / currentConfig.eta_charge);
+              soc += (Math.abs(pMw) * currentConfig.eta_charge) / cap;
+              chgMwh += Math.abs(pMw);
+            } else if (signalPrice >= highVal && soc > currentConfig.soc_min + 0.02) {
+              const avail = (soc - currentConfig.soc_min) * cap * currentConfig.eta_discharge;
+              pMw = Math.min(maxP, avail);
+              soc -= pMw / (cap * Math.max(0.01, currentConfig.eta_discharge));
+              disMwh += pMw;
+            }
+          }
+        } else if (strat === "PpoRl") {
+          if (pt.price_actual <= 18.0 && soc < currentConfig.soc_max - 0.04) {
             const head = (currentConfig.soc_max - soc) * cap;
             pMw = -Math.min(maxP, head / currentConfig.eta_charge);
             soc += (Math.abs(pMw) * currentConfig.eta_charge) / cap;
             chgMwh += Math.abs(pMw);
           } else if (
-            pt.price_actual >= sellLim &&
+            pt.price_actual >= 82.0 &&
             soc > currentConfig.soc_min + 0.04
           ) {
-            const avail = (soc - currentConfig.soc_min) * cap;
+            const avail = (soc - currentConfig.soc_min) * cap * currentConfig.eta_discharge;
             pMw = Math.min(maxP, avail);
-            soc -= pMw / cap;
+            soc -= pMw / (cap * Math.max(0.01, currentConfig.eta_discharge));
             disMwh += pMw;
           }
         }
 
-        const stepRev =
-          pMw > 0 ? pMw * currentConfig.eta_discharge * pt.price_actual * mult : 0;
+        const stepRev = pMw > 0 ? pMw * pt.price_actual * mult : 0;
         const stepCost = pMw < 0 ? Math.abs(pMw) * pt.price_actual : 0;
-        const stepDeg = Math.abs(pMw) * 1.15;
+        const degRate =
+          currentConfig.cycle_life_nominal > 0
+            ? currentConfig.cell_replacement_cost_per_mwh / (2 * currentConfig.cycle_life_nominal)
+            : 12.0;
+        const stepDeg = Math.abs(pMw) * degRate;
         const stepFee = Math.abs(pMw) * currentConfig.transaction_fee_per_mwh;
         const stepProfit = stepRev - stepCost - stepDeg - stepFee;
 
@@ -715,7 +761,7 @@ export const fallbackService = {
 
       return {
         metrics: {
-          strategy_name: nameMap[strat],
+          strategy_name: overrideLabel ?? nameMap[strat],
           total_steps: slice.length,
           gross_revenue: Number(grossRev.toFixed(2)),
           charging_cost: Number(chgCost.toFixed(2)),
@@ -726,7 +772,7 @@ export const fallbackService = {
           total_charged_mwh: Number(chgMwh.toFixed(2)),
           total_throughput_mwh: Number(throughput.toFixed(2)),
           equivalent_full_cycles: Number((throughput / (2 * cap)).toFixed(2)),
-          sharpe_ratio: strat === "Idle" ? 0 : strat === "PpoRl" ? 3.42 : 2.68,
+          sharpe_ratio: strat === "Idle" || throughput === 0 ? 0 : strat === "PpoRl" ? 3.42 : 2.68,
           max_drawdown: Number(maxDd.toFixed(2)),
           max_drawdown_pct: peakPnl > 0 ? Number(((maxDd / peakPnl) * 100).toFixed(2)) : 0,
           win_rate_pct: active > 0 ? Number(((wins / active) * 100).toFixed(1)) : 0,
@@ -740,12 +786,16 @@ export const fallbackService = {
     const idle = simulateOne("Idle").metrics;
     const thresh = simulateOne("ThresholdHeuristic").metrics;
     const fc = simulateOne("ForecastHeuristic").metrics;
+    const comparisons: BacktestMetrics[] = [idle, thresh, fc];
+    if (payload.include_live_ppo || payload.strategy === "PpoRl") {
+      comparisons.push(simulateOne("PpoRl", "PyTorch PPO Policy (Cloud Fallback)").metrics);
+    }
 
     return {
       run_id: `bt-${Date.now().toString(36)}`,
       metrics: main.metrics,
       equity_curve: main.curve,
-      baseline_comparisons: [idle, thresh, fc],
+      baseline_comparisons: comparisons,
     };
   },
 
