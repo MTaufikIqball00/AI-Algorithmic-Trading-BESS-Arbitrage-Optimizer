@@ -47,12 +47,12 @@ pub async fn predict_forecast(
                 let p = pt.price_day_ahead;
                 predictions.push(json!({
                     "timestamp": pt.timestamp,
-                    "predicted_price": p,
-                    "lower_bound_80": (p - 8.0).round() * 100.0 / 100.0,
-                    "upper_bound_80": (p + 8.0).round() * 100.0 / 100.0,
-                    "lower_bound_95": (p - 15.0).round() * 100.0 / 100.0,
-                    "upper_bound_95": (p + 15.0).round() * 100.0 / 100.0,
-                    "day_ahead_price": p
+                    "predicted_price": (p * 100.0).round() / 100.0,
+                    "lower_bound_80": ((p - 8.0) * 100.0).round() / 100.0,
+                    "upper_bound_80": ((p + 8.0) * 100.0).round() / 100.0,
+                    "lower_bound_95": ((p - 15.0) * 100.0).round() / 100.0,
+                    "upper_bound_95": ((p + 15.0) * 100.0).round() / 100.0,
+                    "day_ahead_price": (p * 100.0).round() / 100.0
                 }));
             }
 
