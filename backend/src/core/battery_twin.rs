@@ -40,6 +40,11 @@ impl BatteryDigitalTwin {
         }
     }
 
+    pub fn update_config(&mut self, new_config: BatteryConfig) {
+        self.soc = self.soc.clamp(new_config.soc_min, new_config.soc_max);
+        self.config = new_config;
+    }
+
     pub fn get_state(&self) -> BatteryState {
         // Equivalent Full Cycles = Throughput / (2 * Nominal Capacity)
         let efc = self.total_throughput_mwh / (2.0 * self.config.capacity_mwh);
